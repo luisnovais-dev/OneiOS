@@ -89,6 +89,24 @@ Faults seen:
 - Heat: case 51.8 C and SoC 91.1 C at most (below the 55 C return limit).
 - Kernel log: `kgsl ... CP: AHB bus error` repeats through the whole session (about 7,900 lines). Effect unknown.
 
+## Boot 2 (2026-12-26, iKernel, iOS 27.3 24C69, runtime 0.1.122): apps abort on launch
+
+App 0.5.259, runtime 0.1.122 (`cb8039f2a91a`), updated over the boot 1 install, same settings. Session about 19:38 to
+20:22:57, returned with the volume chord.
+
+From the start of the session: Apple logo 1:10, lock screen 1:30, Home Screen 1:36.
+
+- Safari, Maps and `WidgetRenderer_Default` abort on launch with `_container_init(): unexpected error type: 76`
+  (`abort_with_payload`, namespace 18). Counts over the session: WidgetRenderer_Default 10036, MobileSafari 5,
+  StickerPickerService 5, Maps 1, `pivtoken` 1, `secelemtoken` 1. Boot 1 (runtime 0.1.120) had none.
+- Strong lag at 19:43 and from 20:20, widgets not loading (only Weather, Maps and Screen Time showed). Host CPU was
+  about 600% of 800% and clocks below maximum; case 46.5 C at most. That the relaunch loop causes the load is a guess.
+- Memory was not the cause: 5.7 GB available at 20:22 and no jetsam line.
+- Upstream [#630](https://github.com/akshaynexus/OneiOS/issues/630) reports the same after updating to 0.1.122 on an
+  S24 Ultra, and a comment there on a Galaxy A57 says 0.1.121 worked.
+- Suspects, new in 0.1.122 and not tested: `8f21ee38` (Sandbox call `0x43`), `38ebb243` (container adoption),
+  `cdc8471a` (read policy on existence queries).
+
 ## Development hosts
 
 | Need | macOS (Apple Silicon) | Linux Mint |
