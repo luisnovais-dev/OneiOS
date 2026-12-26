@@ -1,8 +1,8 @@
 # Galaxy S23 Ultra (SM-S918B): notes of this fork
 
 The upstream host row is `galaxy-s23-ultra` ([profile](../profiles/host-galaxy-s23-ultra-sm8550.toml),
-[s23.md](s23.md)). This page records one `SM-S918B`, read over adb as root on 2026-12-26. No OneiOS session has
-been run on it by this fork: **boot state of OneiOS on this unit is unknown**.
+[s23.md](s23.md)). This page records one `SM-S918B`, read over adb as root on 2026-12-26. The first OneiOS iKernel session on it reached the Home Screen and returned to One UI
+(see [Boot 1](#boot-1-2026-12-26-ikernel-ios-273-24c69)).
 
 ## Device facts (read on the phone)
 
