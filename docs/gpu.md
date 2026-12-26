@@ -14,6 +14,14 @@ discrete hardware device and rejects CPU, virtual and known software drivers. Th
 live DRM link and the [hardware readiness message](../runtime/ikernel-gpuhost/PROTOCOL.md) before
 launching iKernel. Failure ends setup and the normal return path restores Android.
 
+The [Camera2 preview service](https://github.com/tiann/iDroid/commit/826e0b9e)
+uses the identity of the process that answered the Reims handshake. Closing
+the handshake socket leaves the preview available. If that process exits,
+IOKit stops advertising `AppleCamera/iDroidCamera` while the supervisor
+returns to Android. NativeMetal and sessions without a GPU host keep
+their existing discovery behavior. Host tests covered peer exit and registry
+lookup. The effect on a live camera session is unverified.
+
 **GPU not supported** means the current GPU and driver cannot supply the hardware Metal features
 the automatic profile requires. On the [Galaxy A34](https://github.com/akshaynexus/OneiOS/issues/614),
 the Mali-G68 MC4 driver lacked `shaderOutputLayer` and allowed 512 compute workgroup invocations
@@ -91,6 +99,14 @@ For a [bulk-only surface](../runtime/ikernel/PORTING.md#iosurface-attachment-pub
 QuartzCore can copy an empty attachment dictionary before the first keyed
 write. The Rust IOSurface and IOKit host suites passed. Not booted.
 
+When Camera exports [panorama frames](https://github.com/tiann/iDroid/commit/27741987)
+under one write lock, each Mach port handoff advances the GPU host's generation
+for a clean in-place surface. The public seed changes on writable unlock. Pending
+device writes, downloads and releases keep their own ordering. The lock trap pins
+its mapping and backing even if the client releases it concurrently. Linux host
+tests covered successive exports, invalid requests, busy blocks and release races.
+The pinned Reims wire check passed. The guest `metalsurf --publish` case is unbooted.
+
 On the Xiaomi Mi A3 the iDroid graphics bundle uses the wire v3 Reims GPU host.
 The flashed GSI with the staged Turnip driver defaults to iDroid's
 `TU_DEBUG=sysmem,noubwc` on this profile. Both one-shot tests reached Home on 24C69.
@@ -117,6 +133,26 @@ pacing as the S24 Ultra. It bounds work before rendering when a previous
 frame is still queued. Event-bearing swaps keep their fence handling.
 Compare `SwapBegin` paced and timed-out counts, coalesced swaps and KMS
 intervals. Use `ikernel-swap-pacing=0` to restore unrestricted submission.
+
+When the GPU host is not showing the front buffer, a two-buffer compositor can
+need the front back before its next render fence can fire. Within 100 ms of a
+presentation attempt, the native swap worker can retire that front before waiting
+on superseded evented swaps. It requires a valid replacement layout, preserves
+fence order and notifies a reader that missed the front during retirement.
+Host scanout, blank barriers and ordinary unfenced swaps keep their existing path.
+
+For a cold foreground app, iKernel sends `FRAME_THREAD` kind 2 after any
+suspended start. The GPU host verifies the peer's main thread and requests
+ADPF headroom on the hint worker. The 100 ms guest minimum ends early once
+the new app supplies a measured frame. Requests are rate limited to one per
+100 ms. `ikernel-features=-frame-hint` suppresses the request.
+
+With HomeCores active, that app's main thread can use the faster cores in
+its current cpuset for up to 1.5 seconds. Clones and forked children retain
+the original mask. Explicit program affinity takes precedence. Disable
+this placement with `ikernel-features=-home-cores`. Thermal limits and
+the return guard stay in effect. Host tests cover these paths. Cold start
+latency on a phone remains unmeasured.
 
 **Astronomy.** The native GPU host translates AegirPoster's BGR10_XR_sRGB
 requests (555) to BGR10_XR (554) for texture descriptors, views and render

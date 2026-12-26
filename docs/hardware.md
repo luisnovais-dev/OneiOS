@@ -22,7 +22,10 @@ on the phone. **Nothing in this file has run on the phone**: the host bridges pa
 for Android, and the kernel-side drivers compile and link-check against the kernel build.
 
 Mac guests can receive [trackpad and pointer reports](../runtime/ikernel/PORTING.md#mac-panel-motion)
-over the native panel socket. This does not change phone touchscreen pacing.
+over the native panel socket. The Mac registry advertises Trackpad pointer and scroll controls.
+IOHIDSystem keeps their 16.16 values in the shared input queue for the session. A settings
+change in one guest process is visible to HID readers in another. External mice keep
+their own properties. Host-tested only. Phone touchscreen pacing is unchanged.
 
 ## 0. State at a glance
 
@@ -398,7 +401,8 @@ the Android arm64 compile check cover this behavior. The change still needs a ph
 ### AirPlay on native iKernel
 
 An opted-in [CarPlay receiver](carplay.md#receiver-touch) now has a separate
-display-bound touchscreen. The ordinary phone retains its own digitizer and
+display-bound touchscreen for up to five contacts. Its independent controls
+service handles dials, buttons, hats and joystick directions. The ordinary phone retains its own digitizer and
 edge gestures throughout receiver connection and removal. Host tests cover
 the guest IOKit route. A physical receiver has not been tested.
 
@@ -1427,6 +1431,11 @@ keeps accepting data on live connections until reset succeeds. Both guest H4 pat
 preserve the request for repeated BLE advertisements across a rejected reset.
 Host-tested only; this does not add the AirPods setup card or prove reconnection.
 [Switch Bluetooth reference](https://github.com/brunostjohn/ios-on-switch-lmao/commit/ef11d78)
+
+The [native Skywalk rings](https://github.com/tiann/iDroid/commit/93ea84aa)
+publish completed packets when a later transmit slot fails. After repair
+the retry starts at the failed slot. Twenty host tests covered partial
+errors and delivery order. Bluetooth audio on a phone remains unverified.
 
 ### Native Bluetooth startup without host flow control
 
@@ -6723,6 +6732,15 @@ requests before the Android GNSS HAL is available. Device discovery still checks
 for `gnss.sock`. When opening `/dev/gnss` fails, the daemon returns
 `COREGPS_RESULT_UNAVAILABLE` and waits for another request. A later `START`
 can use the socket if it becomes available. No location data is synthesized.
+The [subscription lifecycle](port-handoff/idroid-gnss-fork.md) scopes cached
+fixes to an open descriptor and retires pending callbacks on the final
+disconnect or HAL death. Only active clients receive fixes.
+[Accuracy hints](https://github.com/tiann/iDroid/commit/d9030f39) combine
+the strongest active requirement and the shortest interval. A request
+of 100 m or coarser may permit low-power operation. Precise, emergency,
+unknown and unobservable demand retain the best setting. A phone check
+must verify `position mode interval=... low_power=...`, the first PVTM
+and `HAL closed`. Vendors may ignore the low-power hint.
 
 ### Identifying the mobile data slot
 
@@ -6783,6 +6801,10 @@ group zoom origins and retains the selected lens across asynchronous
 startup. The V54 profile uses the [HAL lens inventory](port-handoff/rear-hal.md)
 for optics, focus limits and still dimensions. On SM-S928B the wide and 5×
 sensors offer up to 4080×3060 and the other three offer up to 4000×3000.
+[Same-lens restarts](https://github.com/tiann/iDroid/commit/5dee2c6d)
+restore calibrated rear zoom before autofocus, including when changing frame rate.
+[Zoom ramps](https://github.com/tiann/iDroid/commit/b6cabbe1) send the latest
+pending value before each shutter or lens change.
 The HAL maps tap regions to the preview crop,
 clears stale AF triggers and seeds manual controls from live state. See
 [the camera bridge](../runtime/bridges/camera/README.md#native-ikernel-focus-exposure-and-flash).

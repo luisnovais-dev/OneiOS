@@ -1,5 +1,14 @@
 # iOS 27 userland for OneiOS
 
+## Home on native iOS
+
+On iPhone and iPad roots, firmware data preparation and job refresh seed
+`SBDisableHomeButtonDoublePress` in the mobile user's SpringBoard preferences.
+This removes the wait for a second Home press. An explicit false restores the
+double-press window. Managed lockscreen and Dynamic Island settings stay separate.
+A Home release also starts the existing bounded HomeCores window when enabled.
+The preference and input path are host-tested. Guest response time is unmeasured.
+
 For native [service staging](sapd.md), an overlay prepared with `--disable-sapd`
 keeps the service off even if OneOS has a separately downloaded kit beside the image.
 An explicit launchd opt-out also continues to take precedence.
@@ -655,6 +664,10 @@ UniXNU/AppleAuthStore@ceacc01 (`compat/AppleAuthStoreCompat.mm`, SPDX MIT); the 
   refused once with its encoding logged, never force-patched. Config: `ONEIOS_ANISETTE_URL` (default
   `http://127.0.0.1:6969`); Type-2 store AMD (`X-Apple-AMD`/`-M`, injected into `+[AMSAnisette
   _headersForRequest:account:type:]` for `type == 2`) from `ONEIOS_AMD_URL` (default `<base>/store`).
+- **Native App Store sign-in.** In `accountsd`, the [Store account route](sapd.md#native-app-store-sign-in)
+  covers both asynchronous `AMSURLSession` task creators on iOS 27.3 and older data task calls.
+  Account requests keep Apple's headers and completion handlers. Only the exact native sign-in POST
+  can change path. `ONEIOS_APPLEID_SIGNIN_COMPAT=0` disables that change.
 - **iCloud web sign-in.** The [AppleAuthStore callback fix](https://github.com/UniXNU/AppleAuthStore/pull/10)
   applies to `AKAppleIDServerResourceLoadDelegate signRequest:withCompletionHandler:`. The delegate receives
   a block taking `BOOL` and `NSError *`. The shim forwards both values on the original queue and leaves a
@@ -964,6 +977,15 @@ Only at 2:
 Whether 3 is "more correct" than another value: 3 is the only scale an iPhone identity is built for, and
 480x1040 is the closest a whole-number scale gets to the Pro Max's 440x956 at this panel's size; a fractional
 scale (3.27 would give 440 points) is not something UIKit has. So 3 stays the default.
+
+## Split status bar
+
+Only SpringBoard on a phone configured for a conventional notch and 2× display scale can
+load `/usr/libexec/idroid-status-bar.dylib`. When UIKit has no matching fixed layout, the
+helper positions the clock and battery on either side of the notch. Native islands, other
+scales and explicit `DYLD_INSERT_LIBRARIES` keep their existing layout. The Ultra and
+startup helpers take priority. Older kits without this library still use the stock layout.
+The profile selection has host coverage. The visual result needs a phone boot.
 
 ## S25 FE startup recovery
 
@@ -1760,6 +1782,13 @@ configured path, automatic discovery still requires an existing socket.
 
 The [guest bridge](../userland/ikernel-gpsd/ikernel-gpsd.m) waits for a CoreGPS
 `START` request before opening [the GNSS device](hardware.md#native-gnss-availability).
+Each XPC connection owns its normal and emergency subscriptions. Replies
+go to the requester. Idle clients receive no fixes and cannot keep the
+device open. A failed read source closes the descriptor before reporting
+unavailability. The helper samples read-only CoreLocation status during
+active requests and discards stale results. Visibility of status and
+appstatus under the existing `com.apple.coregps` entitlement still needs
+device verification. A missing result keeps best accuracy.
 Host tests passed with `runtime/ikernel/test-host.sh --bin ikernel -- gnss`.
 On a phone, check for `ikernel-gpsd: listening on Mach service com.apple.gpsd`
 and no repeated SPI assertion. A listening daemon alone does not confirm a location fix.
