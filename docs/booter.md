@@ -2801,6 +2801,11 @@ One UI. A hosted image is unnecessary for this engine. See [Gunyah setup](gunyah
 
 ### 2.10 ikernel mode (`engine=ikernel`, `--mode ikernel`)
 
+For a Galaxy S25 FE iOS session the host requests the [SpringBoard startup guard](native-runtime.md#s25-fe-springboard-startup).
+iKernel limits it to the initial SpringBoard on 24C69 and claims it only when the helper is present.
+Adding `oneios-s25-fe-boot-guard=0` to the guest boot arguments disables it. Existing BackBoard recovery,
+the return guard and the 55 °C battery limit are unchanged.
+
 With the rootless bootstrap enabled, xnuhost maintains the package app mounts for the current takeover.
 A guest root process can send a single bundle basename through `/dev/oneios-appmount`. xnuhost opens
 the bundle under the pinned package directory and mounts it read-only at the corresponding
@@ -3135,6 +3140,10 @@ The adapters (`ikernel_host/bridge.rs`; started once the panel is up, stopped fi
   off/on. Older hosts leave the word zero. The worker performs the matching
   radio operations in order. If a power change fails it reconciles the
   visible switch unless a newer request supersedes it.
+  The [native scan protocol](port-handoff/wifi-autojoin.md#s26-ultra-on-24c69)
+  carries up to 2,048 bytes of complete information elements per network. Each
+  page still fits one 32 KiB control packet. The first successful BSD scan
+  copy per process logs its size without network names or addresses.
   A private eventfd interrupts the worker's DHCP receive wait on leave,
   power-off, replacement join, loss of the selected link or teardown.
   This covers discovery, renewal and rebinding. The next association
@@ -3191,13 +3200,13 @@ The adapters (`ikernel_host/bridge.rs`; started once the panel is up, stopped fi
 - At `ikernel: audio link on ADDR`, xnuhost reads the `IDAU` format and waits for a complete frame before
   starting AAudio output. Native 48 kHz stereo S16 requests PCM passthrough in `AU_START.reserved`.
   The audio thread can wait up to 20 ms for a whole packet on a busy helper socket. Mono is doubled.
-  Unsupported formats are drained. The separate `IDVL` volume still scales samples below unity.
-  The [iKernel takeover speaker handoff](hardware.md#ikernel-takeover-speaker-handoff) sends unscaled stereo
-  with its exact IDVL level in AU_NATIVE_LEVEL_PCM. The helper selects hardware steps or software, never both.
-  Deploy the switch script, display dex, xnuhost and audio helper together. Old helpers drop this packet.
-  The native speaker writer can start while the helper reads the Android volume index.
-  A new START preserves pending MMAP recovery. See [Boot 46 audio](port-handoff/boot46-pcm.md).
-  Update `bin/oneios-audio` together with xnuhost. See [audio validation](hardware.md#6-audio).
+  Unsupported formats are drained. The [takeover speaker handoff](hardware.md#ikernel-takeover-speaker-handoff)
+  sends unscaled stereo with the exact `IDVL` level in `AU_NATIVE_LEVEL_PCM`. The helper applies that gain
+  once. For ordinary `AU_PCM`, xnuhost has already scaled the samples.
+  A [broken speaker socket](hardware.md#recovering-a-disconnected-native-speaker) can be replaced while
+  the guest keeps the same `IDAU` connection. Each replacement gets START and the rejected packet.
+  A busy socket keeps its helper. Bridge shutdown retires the speaker so late PCM cannot restart it.
+  Deploy matching switch script, display dex, `bin/xnuhost` and `bin/oneios-audio` for the handoff.
 - The microphone (`mic_link.rs`, 2026-12-18): with the device readers, before ikernel starts, xnuhost makes
   `mic-pcm.fifo` and `mic-demand.fifo` (0600) beside `ikernel-root`; ikernel gives them to audiomxd as
   `/dev/idroid-mic-pcm` and `/dev/idroid-mic-demand`. The worker discards stale FIFO

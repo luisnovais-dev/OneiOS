@@ -5,6 +5,7 @@
 pub(crate) mod exec_pipes;
 pub(crate) mod macos;
 pub(crate) mod sandbox;
+mod sendfile;
 
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_long, c_void, CStr};
@@ -580,7 +581,23 @@ unsafe fn do_open(dirfd: i64, p: u64, dflags: c_int, mode: c_int) -> Sys {
     }
 }
 
+fn guest_stat_result(addr: u64, fill: impl FnOnce(&mut d::stat64_) -> Sys) -> Sys {
+    if !vm::range_in_guest(addr, size_of::<d::stat64_>() as u64) {
+        return Sys::fail(d::EFAULT_);
+    }
+    let mut output = d::stat64_::default();
+    let result = fill(&mut output);
+    if result.err == 0 && !bsd_sysctl::copy_out(addr, ptr::from_ref(&output).cast(), size_of_val(&output)) {
+        return Sys::fail(d::EFAULT_);
+    }
+    result
+}
+
 unsafe fn do_stat(host_path: &CStr, follow: bool, out: u64, pre_st: Option<&libc::stat>) -> Sys {
+    guest_stat_result(out, |st| unsafe { stat_into(host_path, follow, st, pre_st) })
+}
+
+unsafe fn stat_into(host_path: &CStr, follow: bool, out: &mut d::stat64_, pre_st: Option<&libc::stat>) -> Sys {
     unsafe {
         let mut st = zeroed::<libc::stat>();
         let r = if let Some(pre) = pre_st {
@@ -597,17 +614,16 @@ unsafe fn do_stat(host_path: &CStr, follow: bool, out: u64, pre_st: Option<&libc
         let mut rdev = 0;
         if err == ENOENT && disk_node(host_path, &mut raw, &mut rdev, None) {
             disk_stat(&mut st, raw, rdev);
-            let out = &mut *gp::<d::stat64_>(out);
             d::stat_from_linux(&st, out);
             out.rdev = rdev as i32;
             return Sys::ok(0);
         }
         if err == ENOENT && crate::bt::is_available() && crate::bt::stat_device(host_path, &mut st) {
-            d::stat_from_linux(&st, &mut *gp(out));
+            d::stat_from_linux(&st, out);
             return Sys::ok(0);
         }
         if err == ENOENT && crate::gnss::is_available() && crate::gnss::stat_device(host_path, &mut st) {
-            d::stat_from_linux(&st, &mut *gp(out));
+            d::stat_from_linux(&st, out);
             return Sys::ok(0);
         }
         if r != 0
@@ -615,7 +631,7 @@ unsafe fn do_stat(host_path: &CStr, follow: bool, out: u64, pre_st: Option<&libc
             && crate::baseband::is_available()
             && crate::baseband::stat_device(host_path, &mut st)
         {
-            d::stat_from_linux(&st, &mut *gp(out));
+            d::stat_from_linux(&st, out);
             return Sys::ok(0);
         }
         if err == ENOENT && host_path == crate::torch::kDevice {
@@ -624,13 +640,12 @@ unsafe fn do_stat(host_path: &CStr, follow: bool, out: u64, pre_st: Option<&libc
             st.st_ino = 0x3fe;
             st.st_rdev = 0x0f01;
             st.st_blksize = 4096;
-            d::stat_from_linux(&st, &mut *gp(out));
+            d::stat_from_linux(&st, out);
             return Sys::ok(0);
         }
         if r != 0 {
             return Sys::fail(d::err(err));
         }
-        let out = &mut *gp::<d::stat64_>(out);
         d::apply_guest_mode(&mut st, Some(host_path), -1, follow, true, true);
         d::stat_from_linux(&st, out);
         out.flags = d::get_guest_flags(Some(host_path), -1, follow);
@@ -888,6 +903,63 @@ pub(crate) fn is_pipe_or_socket(fd: c_int, st: &libc::stat) -> bool {
     }
 }
 
+fn file_advice(fd: c_int, cmd: c_int, arg: u64) -> Sys {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // Hold the original file through validation and reservation even if a peer closes the guest fd.
+    // SAFETY: F_DUPFD_CLOEXEC creates a new descriptor, owned only by this call.
+    let held = unsafe { fcntl(fd, F_DUPFD_CLOEXEC, 0) };
+    if held < 0 {
+        return Sys::fail(d::err(errno()));
+    }
+    let held = unsafe { OwnedFd::from_raw_fd(held) };
+    let file = held.as_raw_fd();
+    let mut st = unsafe { zeroed::<libc::stat>() };
+    if unsafe { fstat(file, &mut st) } != 0
+        || !matches!(st.st_mode & S_IFMT, S_IFREG | S_IFDIR | S_IFBLK | S_IFCHR | S_IFIFO)
+        || is_pipe_or_socket(file, &st)
+    {
+        return Sys::fail(d::EBADF_);
+    }
+    if cmd == 76 {
+        return Sys::ok(0);
+    } // F_SINGLE_WRITER
+    let access = unsafe { fcntl(file, F_GETFL) };
+    if access < 0 || access & O_ACCMODE == O_RDONLY {
+        return Sys::fail(d::EBADF_);
+    }
+    // Darwin fstore_t packs flags and position mode ahead of three off_t values.
+    let mut store = [0i64; 4];
+    if !bsd_sysctl::copy_in(store.as_mut_ptr().cast(), arg, size_of_val(&store)) {
+        return Sys::fail(d::EFAULT_);
+    }
+    match (store[0] >> 32, store[1]) {
+        (3, 0) | (4, 1..) => {}
+        _ => return Sys::fail(d::EINVAL_),
+    }
+    let mut guest = [0; path::kMax];
+    let result = if st.st_mode & S_IFMT != S_IFREG || fd_is_disk(file, &mut st, None) {
+        Err(d::ENOTSUP_)
+    } else if store[2] < 0 {
+        Err(d::EINVAL_)
+    } else if log::is_log_file(file, None)
+        || torch::is_inherited_writable(fd)
+        || (fd_guest_path(file, &mut guest) && sandbox::guest_path_denied(cbuf(&guest), true))
+    {
+        Err(d::EPERM_)
+    } else if d::is_read_only_fd(file) {
+        Err(d::EROFS_)
+    } else {
+        crate::bsd_fd::reserve(file, st.st_size, store[2])
+    };
+    store[3] = result.unwrap_or(0);
+    let copied = bsd_sysctl::copy_out(arg, store.as_ptr().cast(), size_of_val(&store));
+    match result {
+        Err(e) => Sys::fail(e),
+        Ok(_) if !copied => Sys::fail(d::EFAULT_),
+        Ok(_) => Sys::ok(0),
+    }
+}
+
 unsafe fn do_fcntl(a: &[u64]) -> Sys {
     let fd = a[0] as c_int;
     let cmd = a[1] as c_int;
@@ -939,6 +1011,7 @@ unsafe fn do_fcntl(a: &[u64]) -> Sys {
                 }
                 host(fcntl(fd, F_SETFL, next))
             }
+            42 | 76 => file_advice(fd, cmd, arg),
             50 | 102 => {
                 let mut guest = [0; path::kMax];
                 if !fd_guest_path(fd, &mut guest) {
@@ -984,26 +1057,29 @@ unsafe fn do_fcntl(a: &[u64]) -> Sys {
 }
 
 unsafe fn do_getdirentries64(a: &[u64]) -> Sys {
+    if (a[2] != 0 && !vm::range_in_guest(a[1], a[2])) || (a[3] != 0 && !vm::range_in_guest(a[3], 8)) {
+        return Sys::fail(d::EFAULT_);
+    }
     if macos::profile_vault_denied(a[0] as c_int) {
         return Sys::fail(d::EPERM_);
     }
     let mut base = 0i64;
     let mut err = 0;
-    let mut empty = [];
-    let out =
-        if a[2] == 0 { &mut empty[..] } else { unsafe { core::slice::from_raw_parts_mut(gp(a[1]), a[2] as usize) } };
-    let n = crate::bsd_fd::getdirentries64(a[0] as c_int, out, (a[3] != 0).then_some(&mut base), &mut err);
+    let mut bytes = vec![0u8; a[2].min(16384) as usize];
+    let n = crate::bsd_fd::getdirentries64(a[0] as c_int, &mut bytes, (a[3] != 0).then_some(&mut base), &mut err);
     if n < 0 {
         return Sys::fail(err);
     }
-    if a[3] != 0 {
-        unsafe { ptr::write_unaligned(gp(a[3]), base) };
+    if (n > 0 && !bsd_sysctl::copy_out(a[1], bytes.as_ptr().cast(), n as usize))
+        || (a[3] != 0 && !bsd_sysctl::copy_out(a[3], ptr::from_ref(&base).cast(), 8))
+    {
+        return Sys::fail(d::EFAULT_);
     }
     Sys::ok(n as u64)
 }
 
 unsafe fn do_fstat(fd: c_int, out: u64) -> Sys {
-    unsafe {
+    guest_stat_result(out, |out| unsafe {
         let mut st = zeroed::<libc::stat>();
         if fstat(fd, &mut st) != 0 {
             return Sys::fail(d::err(errno()));
@@ -1017,7 +1093,6 @@ unsafe fn do_fstat(fd: c_int, out: u64) -> Sys {
         } else {
             None
         };
-        let out = &mut *gp::<d::stat64_>(out);
         let mut rdev = 0;
         if file_type == S_IFREG && hp.is_some_and(|hp| host_path_is_disk(hp, Some(&mut rdev))) {
             disk_stat(&mut st, true, rdev);
@@ -1035,7 +1110,7 @@ unsafe fn do_fstat(fd: c_int, out: u64) -> Sys {
             }
         }
         Sys::ok(0)
-    }
+    })
 }
 
 #[repr(C)]
@@ -1379,6 +1454,34 @@ unsafe fn do_ioctl(a: &[u64]) -> Sys {
                 }
                 return host(fcntl(fd, F_SETFL, if on != 0 { fl | O_NONBLOCK } else { fl & !O_NONBLOCK }));
             }
+            0x4004667a => {
+                // FIODTYPE
+                let mut st = zeroed::<libc::stat>();
+                if fstat(fd, &mut st) != 0 {
+                    return Sys::fail(d::err(errno()));
+                }
+                if st.st_mode & S_IFMT == S_IFSOCK {
+                    return Sys::fail(d::EOPNOTSUPP_);
+                }
+                let kind: i32 = if isatty(fd) != 0 {
+                    3
+                } else if st.st_mode & S_IFMT == S_IFCHR && libc::major(st.st_rdev) == 1 {
+                    match libc::minor(st.st_rdev) {
+                        3 | 5 => 2, // Darwin reports null and zero as D_DISK.
+                        8 | 9 => 0,
+                        _ => return Sys::fail(d::ENOTTY_),
+                    }
+                } else if fd_is_disk(fd, &mut st, None) {
+                    2
+                } else {
+                    return Sys::fail(d::ENOTTY_);
+                };
+                return if bsd_sysctl::copy_out(arg, ptr::from_ref(&kind).cast(), 4) {
+                    Sys::ok(0)
+                } else {
+                    Sys::fail(d::EFAULT_)
+                };
+            }
             0x4004667f => return host(ioctl(fd, 0x541b, gp::<c_void>(arg))),
             0x20006601 => return host(exec_pipes::set_fd_flags(fd, FD_CLOEXEC)),
             0x20006602 => return host(fcntl(fd, F_SETFD, 0)),
@@ -1470,16 +1573,21 @@ unsafe fn guest_cas32(addr: *mut u32, expected: *mut u32, desired: u32) -> c_int
 // waiter sleeps on U (a shared futex: process-shared condvars live in shared memory)
 // for the value it saw, so a signal that came first is never lost, and returns EINTR:
 // libpthread treats that as a wakeup and settles S itself (one waiter fewer).
-unsafe fn cv_useq(cv: u64) -> *mut u32 {
-    let bits = unsafe { ptr::read_unaligned(gp::<u32>(cv + 12)) };
-    let misalign = (bits >> 29) & 1 != 0;
-    gp::<u32>(cv + if misalign { 24 } else { 32 })
+fn cv_useq(cv: u64) -> Option<*mut u32> {
+    let mut bits = 0u32;
+    if !vm::range_in_guest(cv, 48) || !bsd_sysctl::copy_in(ptr::from_mut(&mut bits).cast(), cv + 12, 4) {
+        return None;
+    }
+    let addr = cv + if (bits >> 29) & 1 != 0 { 24 } else { 32 };
+    (addr & 3 == 0).then_some(gp(addr))
 }
 
 unsafe fn psynch_cvwait(a: &[u64]) -> Sys {
     // (cv, cvlsgen, cvugen, mutex, mugen, flags, sec, nsec)
     unsafe {
-        let u = cv_useq(a[0]);
+        let Some(u) = cv_useq(a[0]) else {
+            return Sys::fail(d::EFAULT_);
+        };
         let seen = a[2] as u32;
         let sec = a[6] as i64;
         let nsec = a[7] as i32;
@@ -1491,24 +1599,30 @@ unsafe fn psynch_cvwait(a: &[u64]) -> Sys {
             psynch_mutexdrop(a[3]);
         }
         let r = syscall(SYS_futex, u, FUTEX_WAIT, seen, tp, ptr::null::<c_void>(), 0);
-        if r != 0 && errno() == ETIMEDOUT {
-            return Sys::fail(d::ETIMEDOUT_);
+        if r < 0 && matches!(errno(), EFAULT | ETIMEDOUT) {
+            return Sys::fail(d::err(errno()));
         }
         Sys::fail(d::EINTR_)
     }
 }
 
 unsafe fn psynch_cvwake(cv: u64, all: bool) -> Sys {
-    unsafe {
+    let Some(u) = cv_useq(cv) else {
+        return Sys::fail(d::EFAULT_);
+    };
+    let r = unsafe {
         syscall(
             SYS_futex,
-            cv_useq(cv),
+            u,
             FUTEX_WAKE,
             if all { i32::MAX } else { 1 },
             ptr::null::<c_void>(),
             ptr::null::<c_void>(),
             0,
-        );
+        )
+    };
+    if r < 0 && errno() == EFAULT {
+        return Sys::fail(d::EFAULT_);
     }
     Sys::ok(0)
 }
@@ -1523,20 +1637,9 @@ unsafe fn psynch_cvsignal(a: &[u64]) -> Sys {
         // pthread_cond_signal_thread_np does not advance U before entering the kernel.
         // Publish the signaller's L before waking: a waiter may have released its
         // mutex and sampled U without having reached FUTEX_WAIT yet.
-        if !vm::range_in_guest(a[0], 48) {
+        let Some(u) = cv_useq(a[0]) else {
             return Sys::fail(d::EFAULT_);
-        }
-        let mut bits = 0u32;
-        let local = iovec { iov_base: ptr::from_mut(&mut bits).cast(), iov_len: size_of::<u32>() };
-        let remote = iovec { iov_base: gp::<c_void>(a[0] + 12), iov_len: size_of::<u32>() };
-        if process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != size_of::<u32>() as isize {
-            return Sys::fail(d::EFAULT_);
-        }
-        let u_addr = a[0] + if (bits >> 29) & 1 != 0 { 24 } else { 32 };
-        if (u_addr & 3) != 0 || !vm::range_in_guest(u_addr, 4) {
-            return Sys::fail(d::EFAULT_);
-        }
-        let u = gp::<u32>(u_addr);
+        };
 
         let mut seen = a[2] as u32;
         let limit = (a[1] as u32) & !0xff;
@@ -2373,6 +2476,71 @@ fn qos_max_parallelism(qos: u64, flags: u64, reserved: u64) -> Sys {
     Sys::ok(bsd_sysctl::ncpu() as u64)
 }
 
+/// Darwin packs the 64-bit stack hint directly after mach_thread_self_offset.
+fn pthread_registration(addr: u64, app: bool) -> Result<(u32, u32), c_int> {
+    let mut data = [0u8; 56];
+    if !bsd_sysctl::copy_in(data.as_mut_ptr().cast(), addr, data.len()) {
+        return Err(d::EFAULT_);
+    }
+    let main = crate::qos::main_priority(app) as u64;
+    data[16..24].copy_from_slice(&main.to_ne_bytes());
+    data[36..44].copy_from_slice(&0x16f00_0000u64.to_ne_bytes());
+    data[44..48].fill(0); // first-fit psynch mutexes
+    if !bsd_sysctl::copy_out(addr + 16, data[16..24].as_ptr().cast(), 8)
+        || !bsd_sysctl::copy_out(addr + 36, data[36..48].as_ptr().cast(), 12)
+    {
+        return Err(d::EFAULT_);
+    }
+    Ok((u32::from_ne_bytes(data[24..28].try_into().unwrap()), u32::from_ne_bytes(data[32..36].try_into().unwrap())))
+}
+
+/// Snapshot the vector descriptors before inspecting or using any of the buffers.
+fn guest_iovecs(addr: u64, count: c_int) -> Result<Vec<iovec>, c_int> {
+    if !(1..=1024).contains(&count) {
+        return Err(d::EINVAL_);
+    }
+    let mut vectors = vec![iovec { iov_base: ptr::null_mut(), iov_len: 0 }; count as usize];
+    if !bsd_sysctl::copy_in(vectors.as_mut_ptr().cast(), addr, size_of_val(vectors.as_slice()))
+        || vectors.iter().any(|v| v.iov_len != 0 && !vm::range_in_guest(v.iov_base as u64, v.iov_len as u64))
+    {
+        return Err(d::EFAULT_);
+    }
+    // Linux checks even an empty vector's address. Darwin ignores that base entirely.
+    for v in &mut vectors {
+        if v.iov_len == 0 {
+            v.iov_base = ptr::null_mut();
+        }
+    }
+    Ok(vectors)
+}
+
+fn guest_msync(addr: u64, bytes: u64, flags: u64) -> Sys {
+    const ASYNC: u64 = 1;
+    const KILLPAGES: u64 = 4;
+    const DEACTIVATE: u64 = 8;
+    const SYNC: u64 = 16;
+    let len = vm::round_up(bytes);
+    if bytes == 0
+        || addr != vm::round_down(addr)
+        || len < bytes
+        || addr.checked_add(len).is_none()
+        || flags & (SYNC | ASYNC) == SYNC | ASYNC
+    {
+        return Sys::fail(d::EINVAL_);
+    }
+    // The Linux reservation includes holes. Check each guest page before asking the host to flush.
+    if !vm::range_in_guest(addr, len)
+        || (addr..addr + len)
+            .step_by(vm::kPage as usize)
+            .any(|page| !vm::page_allocated(page) && !memobj::remote_pending(page))
+    {
+        return Sys::fail(d::ENOMEM_);
+    }
+    let how = if flags & (ASYNC | KILLPAGES | DEACTIVATE) != 0 { MS_ASYNC } else { MS_SYNC };
+    // SAFETY: msync validates the mapping again in the host kernel.
+    unsafe { host(msync(gp(addr), len as usize, how)) }
+}
+
 pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
     match num {
         crate::carplay::VT_BRIDGE_SYSCALL => {
@@ -2404,6 +2572,9 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
         | B_aio_return
         | B_aio_cancel => crate::bsd_aio::call(num, a),
         B_read | B_read_nocancel => unsafe {
+            if a[2] != 0 && !vm::range_in_guest(a[1], a[2]) {
+                return Sys::fail(d::EFAULT_);
+            }
             let fd = a[0] as c_int;
             let mut r = read(fd, gp(a[1]), a[2] as usize);
             if r < 0 && errno() == EFAULT && memobj::prepare_write(a[1], a[2]) {
@@ -2412,6 +2583,9 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
             transfer(fd, false, host(r), 0, 0)
         },
         B_write | B_write_nocancel => unsafe {
+            if a[2] != 0 && !vm::range_in_guest(a[1], a[2]) {
+                return Sys::fail(d::EFAULT_);
+            }
             let fd = a[0] as c_int;
             if torch::is_inherited_writable(fd) {
                 return Sys::fail(d::EPERM_);
@@ -2426,10 +2600,12 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
             if let Err(e) = bsd_net::policy_check_connected(fd) {
                 return Sys::fail(e);
             }
-            if log_on(Log::kTrap) && a[2] < 1024 {
+            if log_on(Log::kTrap) && (1..1024).contains(&a[2]) {
                 let mut t = [0u8; 200];
                 let m = (a[2] as usize).min(t.len() - 1);
-                ptr::copy_nonoverlapping(gp::<u8>(a[1]), t.as_mut_ptr(), m);
+                if !bsd_sysctl::copy_in(t.as_mut_ptr().cast(), a[1], m) {
+                    return Sys::fail(d::EFAULT_);
+                }
                 for b in &mut t[..m] {
                     if !(0x20..=0x7e).contains(b) {
                         *b = b'.';
@@ -2444,11 +2620,19 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
             }
             if r < 0 && errno() == EBADF && (a[0] == 1 || a[0] == 2) {
                 // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
-                logf!("[pid %d fd %d] %.*s", proc::self_pid(), fd, a[2].min(900) as c_int, gp::<c_char>(a[1]));
+                let mut text = [0u8; 901];
+                let count = a[2].min(900) as usize;
+                if count != 0 && bsd_sysctl::copy_in(text.as_mut_ptr().cast(), a[1], count) {
+                    logf!("[pid %d fd %d] %.*s", proc::self_pid(), fd, count as c_int, text.as_ptr().cast::<c_char>());
+                }
+                return Sys::fail(d::EBADF_);
             }
             transfer(fd, true, written(fd, r), 0, 0)
         },
         B_pread | B_pread_nocancel => unsafe {
+            if a[2] != 0 && !vm::range_in_guest(a[1], a[2]) {
+                return Sys::fail(d::EFAULT_);
+            }
             let fd = a[0] as c_int;
             let mut r = pread(fd, gp(a[1]), a[2] as usize, a[3] as off_t);
             if r < 0 && errno() == EFAULT && memobj::prepare_write(a[1], a[2]) {
@@ -2457,15 +2641,18 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
             transfer(fd, false, host(r), 0, 0)
         },
         B_pwrite | B_pwrite_nocancel => unsafe {
+            if a[2] != 0 && !vm::range_in_guest(a[1], a[2]) {
+                return Sys::fail(d::EFAULT_);
+            }
             let fd = a[0] as c_int;
             transfer(fd, true, written(fd, pwrite(fd, gp(a[1]), a[2] as usize, a[3] as off_t)), 0, 0)
         },
-        B_pwritev | B_pwritev_nocancel => unsafe {
-            let fd = a[0] as c_int;
-            transfer(fd, true, written(fd, pwritev(fd, gp::<iovec>(a[1]), a[2] as c_int, a[3] as off_t)), 0, 0)
-        },
+
         // Guarded variants (fd, guard*, ...): the guard only makes misuse of the fd fatal.
         B_guarded_write_np => unsafe {
+            if a[3] != 0 && !vm::range_in_guest(a[2], a[3]) {
+                return Sys::fail(d::EFAULT_);
+            }
             let fd = a[0] as c_int;
             if torch::is_inherited_writable(fd) {
                 return Sys::fail(d::EPERM_);
@@ -2473,59 +2660,64 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
             transfer(fd, true, written(fd, write(fd, gp(a[2]), a[3] as usize)), 0, 0)
         },
         B_guarded_pwrite_np => unsafe {
+            if a[3] != 0 && !vm::range_in_guest(a[2], a[3]) {
+                return Sys::fail(d::EFAULT_);
+            }
             let fd = a[0] as c_int;
             transfer(fd, true, written(fd, pwrite(fd, gp(a[2]), a[3] as usize, a[4] as off_t)), 0, 0)
         },
-        B_guarded_writev_np => unsafe {
+        B_readv | B_readv_nocancel | B_preadv | B_preadv_nocancel => unsafe {
             let fd = a[0] as c_int;
-            if torch::is_inherited_writable(fd) {
-                return Sys::fail(d::EPERM_);
-            }
-            transfer(fd, true, written(fd, writev(fd, gp::<iovec>(a[2]), a[3] as c_int)), 0, 0)
-        },
-        B_readv | B_readv_nocancel => unsafe {
-            let fd = a[0] as c_int;
-            let iov = gp::<iovec>(a[1]);
-            let cnt = a[2] as c_int;
-            let mut r = readv(fd, iov, cnt);
-            if r < 0 && errno() == EFAULT && cnt > 0 && cnt <= 1024 {
+            let vectors = match guest_iovecs(a[1], a[2] as c_int) {
+                Ok(v) => v,
+                Err(e) => return Sys::fail(e),
+            };
+            let recv = || {
+                if matches!(num, B_preadv | B_preadv_nocancel) {
+                    preadv(fd, vectors.as_ptr(), vectors.len() as c_int, a[3] as off_t)
+                } else {
+                    readv(fd, vectors.as_ptr(), vectors.len() as c_int)
+                }
+            };
+            let mut r = recv();
+            if r < 0 && errno() == EFAULT {
                 let mut hit = false;
-                for i in 0..cnt as usize {
-                    let v = ptr::read_unaligned(iov.add(i));
+                for v in &vectors {
                     hit |= memobj::prepare_write(v.iov_base as u64, v.iov_len as u64);
                 }
                 if hit {
-                    r = readv(fd, iov, cnt);
+                    r = recv();
                 }
             }
             transfer(fd, false, host(r), 0, 0)
         },
-        B_writev | B_writev_nocancel => unsafe {
+        B_writev | B_writev_nocancel | B_guarded_writev_np | B_pwritev | B_pwritev_nocancel => unsafe {
             let fd = a[0] as c_int;
             if torch::is_inherited_writable(fd) {
                 return Sys::fail(d::EPERM_);
             }
-            if bsd_net::is_control_fd(fd) {
-                let count = a[2] as c_int;
-                if !(0..=1024).contains(&count) || !vm::range_in_guest(a[1], count as u64 * size_of::<iovec>() as u64) {
-                    return Sys::fail(d::EINVAL_);
-                }
-                let vectors: Vec<_> = (0..count as usize).map(|i| gp::<iovec>(a[1]).add(i).read_unaligned()).collect();
-                if let Some(res) = bsd_net::control_send(fd, &vectors) {
-                    return res;
-                }
+            let offset = if num == B_guarded_writev_np { 2 } else { 1 };
+            let vectors = match guest_iovecs(a[offset], a[offset + 1] as c_int) {
+                Ok(v) => v,
+                Err(e) => return Sys::fail(e),
+            };
+            let cnt = vectors.len() as c_int;
+            if matches!(num, B_pwritev | B_pwritev_nocancel) {
+                return transfer(fd, true, written(fd, pwritev(fd, vectors.as_ptr(), cnt, a[3] as off_t)), 0, 0);
+            }
+            if let Some(res) = bsd_net::control_send(fd, &vectors) {
+                return res;
             }
             if let Err(e) = bsd_net::policy_check_connected(fd) {
                 return Sys::fail(e);
             }
             if log_on(Log::kTrap) && (a[0] == 1 || a[0] == 2) {
-                let v = gp::<iovec>(a[1]);
-                let cnt = (a[2] as c_int).min(8);
-                for k in 0..cnt.max(0) as usize {
-                    let iov = ptr::read_unaligned(v.add(k));
+                for iov in vectors.iter().take(8) {
                     let mut t = [0u8; 600];
                     let m = iov.iov_len.min(t.len() - 1);
-                    ptr::copy_nonoverlapping(iov.iov_base.cast::<u8>(), t.as_mut_ptr(), m);
+                    if m == 0 || !bsd_sysctl::copy_in(t.as_mut_ptr().cast(), iov.iov_base as u64, m) {
+                        continue;
+                    }
                     for b in &mut t[..m] {
                         if !(0x20..=0x7e).contains(b) {
                             *b = b'.';
@@ -2535,12 +2727,13 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
                     logf!("  writev fd %d: %s", fd, t.as_ptr().cast::<c_char>());
                 }
             }
-            let mut r = writev(fd, gp::<iovec>(a[1]), a[2] as c_int);
+            let mut r = writev(fd, vectors.as_ptr(), cnt);
             if r < 0 && bsd_net::net_lo_reconnect(fd) {
-                r = writev(fd, gp::<iovec>(a[1]), a[2] as c_int);
+                r = writev(fd, vectors.as_ptr(), cnt);
             }
             transfer(fd, true, written(fd, r), 0, 0)
         },
+        B_sendfile => sendfile::call(c, a),
         B_guarded_close_np | B_close | B_close_nocancel => unsafe {
             let fd = a[0] as c_int;
             if fd == log::kLogFd {
@@ -2685,6 +2878,11 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
         B_fstatat64 => unsafe {
             if a[3] as u32 & !d::AT_STAT_FLAGS_ != 0 {
                 return Sys::fail(d::EINVAL_);
+            }
+            if a[3] & 0x400 != 0 {
+                // AT_FDONLY ignores even a null path.
+                let fd = a[0] as c_int;
+                return if fd == d::AT_FDCWD_ { Sys::fail(d::EBADF_) } else { do_fstat(fd, a[2]) };
             }
             let mut hp = [0; path::kMax];
             let mut st = None;
@@ -2926,7 +3124,7 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
             Sys::ok(0)
         }
         B_minherit | B_mlock | B_munlock => Sys::ok(0),
-        B_msync => unsafe { host(msync(gp(a[0]), a[1] as usize, MS_SYNC)) },
+        B_msync | B_msync_nocancel => guest_msync(a[0], a[1], a[2]),
 
         B_semget => crate::sysv_sem::get(a[0] as i32, a[1] as i32, a[2] as i32),
         B_semctl => crate::sysv_sem::control(a[0] as i32, a[1] as i32, a[2] as i32, a[3]),
@@ -3313,29 +3511,29 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
         },
         B_sysctl => bsd_sysctl::sysctl(c, a),
         B_sysctlbyname => bsd_sysctl::sysctlbyname(c, a),
-        B_bsdthread_register => unsafe {
-            let reg = &mut *threads::g_reg.get();
+        B_bsdthread_register => {
+            let offsets = if a[3] != 0 && a[4] >= 56 {
+                match pthread_registration(a[3], threads::current_process_is_app()) {
+                    Ok(pair) => Some(pair),
+                    Err(err) => return Sys::fail(err),
+                }
+            } else {
+                None
+            };
+            // SAFETY: registration precedes thread creation. Publish only after all guest access succeeds.
+            let reg = unsafe { &mut *threads::g_reg.get() };
             reg.thread_start = a[0];
             reg.wqthread = a[1];
             reg.pthread_size = a[2];
-            if a[3] != 0 && a[4] >= 56 {
-                let data = gp::<u8>(a[3]);
-                reg.tsd_offset = ptr::read_unaligned(data.add(24).cast::<u32>());
-                reg.mach_thread_self_offset = ptr::read_unaligned(data.add(32).cast::<u32>());
-                // main_qos: the main thread's QoS as a pthread priority. An app's main thread
-                // starts at user-interactive QoS, matching threads::reset_own_state_exec() (iDroid #4230).
-                let main_qos: u64 = crate::qos::main_priority(threads::current_process_is_app()) as u64;
-                let hint: u64 = 0x16f00_0000;
-                ptr::write_unaligned(data.add(16).cast::<u64>(), main_qos);
-                ptr::write_unaligned(data.add(40).cast::<u64>(), hint); // stack_addr_hint
-                let policy: u32 = 0x100; // ulock-based mutexes, first-fit
-                ptr::write_unaligned(data.add(48).cast::<u32>(), policy);
+            if let Some((tsd, mach)) = offsets {
+                reg.tsd_offset = tsd;
+                reg.mach_thread_self_offset = mach;
             }
             threads::registered();
             // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT |
             // QOS_DEFAULT (no WORKLOOP: libdispatch then delivers events with kevent threads)
             Sys::ok(0x4000_00df) // + WORKLOOP
-        },
+        }
         B_kqueue | B_guarded_kqueue_np => kevent::kqueue_create(),
         B_kevent => kevent::kevent(c, 363, a),
         B_kevent64 => kevent::kevent(c, 369, a),
@@ -3446,6 +3644,8 @@ pub fn bsd(c: &mut Ctx, num: c_int, a: &[u64]) -> Sys {
         B_mach_eventlink_signal_wait_until => eventlink_wait_trap(a, true),
         B_kdebug_trace64 | B_kdebug_trace | B_kdebug_trace_string => Sys::ok(0),
         B_kdebug_typefilter => Sys::fail(d::EINVAL_),
+        // Unlike kill, terminate_with_payload must never select a process group.
+        B_terminate_with_payload if a[0] as i32 <= 0 => Sys::fail(d::EINVAL_),
         B_terminate_with_payload if a[0] as i32 != proc::self_pid() => {
             let reason = if a[5] != 0 { unsafe { gstr(a[5]) } } else { c"" };
             proc::terminate_with_payload(a[0] as i32, a[1] as u32, a[2], a[6], reason)
@@ -3836,6 +4036,204 @@ mod tests {
     }
     use super::*;
 
+    #[test]
+    fn file_preallocation_counts_blocks_and_preserves_length() {
+        if !crate::kevent::tests::isolated_kevent_test() {
+            return;
+        }
+        crate::shm::init();
+        proc::init_first(1);
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        // memfd's anonymous mount reports no available blocks. Exercise a disk-backed file.
+        let name = std::env::temp_dir().join(format!("ikernel-reserve-{}", std::process::id()));
+        let mut file = std::fs::File::create_new(&name).unwrap();
+        std::fs::remove_file(&name).unwrap();
+        let fd = file.as_raw_fd();
+        file.write_all(b"abc").unwrap();
+        let page = vm::test_guest_page();
+        let ask = |mode: i64, off: i64, len: i64| {
+            let mut args = [mode << 32, off, len, 77];
+            assert!(bsd_sysctl::copy_out(page, args.as_ptr().cast(), 32));
+            let mut ctx = Ctx { uc: ptr::null_mut(), th: ptr::null_mut() };
+            let result = bsd(&mut ctx, B_fcntl, &[fd as u64, 42, page]);
+            assert!(bsd_sysctl::copy_in(args.as_mut_ptr().cast(), page, 32));
+            (result.err, args[3])
+        };
+        assert_eq!(ask(3, 1, 10), (d::EINVAL_, 77));
+        assert_eq!(ask(4, 0, 10), (d::EINVAL_, 77));
+        assert_eq!(ask(3, 0, -1), (d::EINVAL_, 0));
+        assert_eq!(ask(3, 0, i64::MAX), (d::ENOSPC_, 0));
+        let (err, reserved) = ask(3, 0, 4097);
+        assert_eq!(err, 0);
+        assert!(reserved >= 4097);
+        assert_eq!(file.metadata().unwrap().len(), 3);
+        assert_eq!(file_advice(fd, 76, 1), Sys::ok(0));
+        let (sock, _) = std::os::unix::net::UnixStream::pair().unwrap();
+        for op in [42, 76] {
+            assert_eq!(file_advice(sock.as_raw_fd(), op, 0), Sys::fail(d::EBADF_));
+        }
+    }
+
+    #[test]
+    fn condvar_wait_and_signal_validate_guest_layout() {
+        let mut ctx = Ctx { uc: ptr::null_mut(), th: ptr::null_mut() };
+        let page = vm::test_guest_page();
+        for cv in [1, page + 1, vm::kGuestHi - 44, u64::MAX] {
+            for op in [B_psynch_cvwait, B_psynch_cvbroad, B_psynch_cvsignal] {
+                assert_eq!(bsd(&mut ctx, op, &[cv, 0, 0, 0, 0, 0, 0, 1]), Sys::fail(d::EFAULT_));
+            }
+        }
+        assert_eq!(cv_useq(page), Some(gp(page + 32)));
+        assert!(bsd_sysctl::copy_out(page + 12, ptr::from_ref(&(1u32 << 29)).cast(), 4));
+        assert_eq!(cv_useq(page), Some(gp(page + 24)));
+        assert_eq!(bsd(&mut ctx, B_psynch_cvbroad, &[page]), Sys::ok(0));
+    }
+
+    #[test]
+    fn stat_and_direntry_unmapped_outputs_fail_without_a_host_fault() {
+        use std::os::fd::AsRawFd;
+        let dir = std::fs::File::open(".").unwrap();
+        let fd = dir.as_raw_fd() as u64;
+        let mut ctx = Ctx { uc: ptr::null_mut(), th: ptr::null_mut() };
+        let page = vm::test_guest_page();
+        assert_eq!(bsd(&mut ctx, B_fstat64, &[fd, page + 1]), Sys::ok(0));
+        // SAFETY: unmap this test's dedicated output page.
+        assert_eq!(unsafe { munmap(gp(page), vm::kPage as usize) }, 0);
+        assert_eq!(bsd(&mut ctx, B_fstat64, &[fd, page]), Sys::fail(d::EFAULT_));
+        assert_eq!(bsd(&mut ctx, B_getdirentries64, &[fd, page, 256, 0]), Sys::fail(d::EFAULT_));
+    }
+
+    #[test]
+    fn stat_and_direntry_reject_outputs_outside_the_guest() {
+        use std::os::fd::AsRawFd;
+        let dir = std::fs::File::open(".").unwrap();
+        let fd = dir.as_raw_fd() as u64;
+        let mut ctx = Ctx { uc: ptr::null_mut(), th: ptr::null_mut() };
+        let end = vm::kGuestHi - 1;
+        assert_eq!(bsd(&mut ctx, B_fstat64, &[fd, end]), Sys::fail(d::EFAULT_));
+        assert_eq!(bsd(&mut ctx, B_getdirentries64, &[fd, end, 32, 0]), Sys::fail(d::EFAULT_));
+        assert_eq!(bsd(&mut ctx, B_getdirentries64, &[fd, 0, 0, end]), Sys::fail(d::EFAULT_));
+    }
+
+    #[test]
+    fn guest_io_snapshots_vectors_and_validates_every_buffer() {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open("/dev/zero").unwrap();
+        let fd = f.as_raw_fd() as u64;
+        let mut ctx = Ctx { uc: ptr::null_mut(), th: ptr::null_mut() };
+        let addr = vm::test_guest_page();
+        let payload = addr + 128;
+        let set = |base: u64, len: usize| {
+            let pair = [base, len as u64];
+            assert!(bsd_sysctl::copy_out(addr, pair.as_ptr().cast(), 16));
+        };
+        set(payload, 4);
+        let copy = guest_iovecs(addr, 1).unwrap();
+        for op in [B_preadv, B_preadv_nocancel] {
+            assert_eq!(bsd(&mut ctx, op, &[fd, addr, 1, 1]), Sys::ok(4));
+        }
+        set(u64::MAX, 4);
+        assert_eq!(copy[0].iov_base as u64, payload);
+        for op in [B_readv, B_writev, B_preadv, B_pwritev] {
+            assert_eq!(bsd(&mut ctx, op, &[fd, addr, 1, 0]), Sys::fail(d::EFAULT_));
+            assert_eq!(bsd(&mut ctx, op, &[fd, addr, 1025, 0]), Sys::fail(d::EINVAL_));
+        }
+        for op in [B_read, B_write, B_pread, B_pwrite] {
+            assert_eq!(bsd(&mut ctx, op, &[fd, vm::kGuestHi - 1, 2, 0]), Sys::fail(d::EFAULT_));
+        }
+        set(u64::MAX, 0);
+        assert_eq!(bsd(&mut ctx, B_readv, &[fd, addr, 1]), Sys::ok(0));
+    }
+
+    #[test]
+    fn pthread_registration_returns_packed_hint_and_psynch_policy() {
+        let addr = vm::test_guest_page() + 1;
+        let mut data = [0x5au8; 56];
+        data[24..28].copy_from_slice(&112u32.to_ne_bytes());
+        data[32..36].copy_from_slice(&176u32.to_ne_bytes());
+        assert!(bsd_sysctl::copy_out(addr, data.as_ptr().cast(), data.len()));
+        assert_eq!(pthread_registration(addr, true), Ok((112, 176)));
+        let mut result = [0u8; 56];
+        assert!(bsd_sysctl::copy_in(result.as_mut_ptr().cast(), addr, result.len()));
+        data[16..24].copy_from_slice(&(crate::qos::main_priority(true) as u64).to_ne_bytes());
+        data[36..44].copy_from_slice(&0x16f00_0000u64.to_ne_bytes());
+        data[44..48].fill(0);
+        assert_eq!(result, data);
+        assert_eq!(pthread_registration(u64::MAX - 5, false), Err(d::EFAULT_));
+    }
+
+    #[test]
+    fn msync_checks_guest_pages_flags_and_wrapped_lengths() {
+        // Isolate the guest allocator, including the deliberate hole.
+        const CHILD: &str = "IKERNEL_MSYNC_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let page = vm::test_guest_page();
+        assert_eq!(guest_msync(page, 1, 0), Sys::fail(d::ENOMEM_));
+        vm::mark(page, vm::kPage, true);
+        let mut ctx = Ctx { uc: ptr::null_mut(), th: ptr::null_mut() };
+        for op in [B_msync, B_msync_nocancel] {
+            for flags in [0, 1, 4, 8, 16] {
+                assert_eq!(bsd(&mut ctx, op, &[page, 1, flags]), Sys::ok(0));
+            }
+            assert_eq!(bsd(&mut ctx, op, &[page, vm::kPage + 1, 0]), Sys::fail(d::ENOMEM_));
+        }
+        for (addr, len, flags) in
+            [(page, 0, 0), (page + 1, 1, 0), (page, u64::MAX, 0), (vm::round_down(u64::MAX), 1, 0), (page, 1, 17)]
+        {
+            assert_eq!(guest_msync(addr, len, flags), Sys::fail(d::EINVAL_));
+        }
+    }
+
+    #[test]
+    fn terminate_payload_requires_a_positive_pid_before_copying_the_reason() {
+        let mut ctx = Ctx { uc: ptr::null_mut(), th: ptr::null_mut() };
+        for pid in [0, -1, -17, i32::MIN] {
+            assert_eq!(bsd(&mut ctx, B_terminate_with_payload, &[pid as u64, 0, 0, 0, 0, 1, 0]), Sys::fail(d::EINVAL_));
+        }
+    }
+    #[test]
+    fn fstatat_fdonly_ignores_path_and_rejects_cwd() {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open("/dev/null").unwrap();
+        let mut ctx = Ctx { uc: ptr::null_mut(), th: ptr::null_mut() };
+        let page = vm::test_guest_page();
+        let mut call = |fd: c_int, flags| bsd(&mut ctx, B_fstatat64, &[fd as u64, 0, page, flags]);
+        assert_eq!(call(f.as_raw_fd(), 0x400), Sys::ok(0));
+        assert_eq!(call(d::AT_FDCWD_, 0x400), Sys::fail(d::EBADF_));
+        assert_eq!(call(-1, 0x400), Sys::fail(d::EBADF_));
+        assert_eq!(call(-1, 0x401), Sys::fail(d::EINVAL_));
+        unsafe {
+            munmap(gp(page), vm::kPage as usize);
+        }
+    }
+
+    #[test]
+    fn fiodtype_reports_devices_and_checks_output() {
+        use std::os::fd::AsRawFd;
+        let page = vm::test_guest_page();
+        let call = |fd: c_int, addr| unsafe { do_ioctl(&[fd as u64, 0x4004667a, addr]) };
+        for (name, kind) in [("/dev/null", 2), ("/dev/zero", 2), ("/dev/urandom", 0)] {
+            let f = std::fs::File::open(name).unwrap();
+            assert_eq!(call(f.as_raw_fd(), page), Sys::ok(0));
+            assert_eq!(unsafe { *(page as *const i32) }, kind);
+            assert_eq!(call(f.as_raw_fd(), 1), Sys::fail(d::EFAULT_));
+        }
+        let pair = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(call(pair.0.as_raw_fd(), page), Sys::fail(d::EOPNOTSUPP_));
+        assert_eq!(call(-1, page), Sys::fail(d::EBADF_));
+        unsafe {
+            munmap(gp(page), vm::kPage as usize);
+        }
+    }
     #[test]
     fn stat_of_missing_linguistic_asset_is_enoent() {
         // Safari aborts when stat on a missing LinguisticData asset bundle answers anything but

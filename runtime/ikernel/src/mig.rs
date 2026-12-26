@@ -326,7 +326,10 @@ impl<'a> Reply<'a> {
 
 /// host_info / host_statistics flavors, as integer_t arrays.
 fn host_info(flavor: i32, out: &mut [i32], cap: u32) -> u32 {
+    let cap = cap.min(out.len() as u32);
     match flavor {
+        3 | 12 if cap < 2 => 0,
+        11 if cap == 0 => 0,
         1 => {
             // HOST_BASIC_INFO
             let mut v: [i32; 12] = [
@@ -357,8 +360,8 @@ fn host_info(flavor: i32, out: &mut [i32], cap: u32) -> u32 {
             2
         }
         5 => {
-            // HOST_PRIORITY_INFO
-            let v: [i32; 8] = [31, 47, 31, 0, 4, 63, 80, 127];
+            // HOST_PRIORITY_INFO: kernel, system, server, user, depress, idle, min, max.
+            let v: [i32; 8] = [80, 80, 64, 31, 0, 0, 0, 79];
             let n = if cap < 8 { cap } else { 8 };
             out[..n as usize].copy_from_slice(&v[..n as usize]);
             n
@@ -605,6 +608,10 @@ pub fn serve(
             return 0;
         }
         MIG_host_info | MIG_host_statistics64_from_user | MIG_host_statistics_from_user => {
+            if rq.bits & MACH_MSGH_BITS_COMPLEX != 0 || rq.data_size != 8 {
+                *n = r.simple(-304 /* MIG_BAD_ARGUMENTS */, &[]);
+                return 0;
+            }
             let flavor: i32 = arg(rq, 0);
             let mut cnt: u32 = arg(rq, 4);
             if cnt > 128 {
@@ -625,6 +632,10 @@ pub fn serve(
                 }
                 _ => host_info(flavor, &mut buf, cnt),
             };
+            if rq.id == MIG_host_info && got == 0 && matches!(flavor, 3 | 11 | 12) {
+                *n = r.simple(KERN_INVALID_ARGUMENT, &[]);
+                return 0;
+            }
             // reply: NDR, RetCode, count, data
             let mut payload = [0u8; 4 + 128 * 4];
             payload[..4].copy_from_slice(&got.to_ne_bytes());
@@ -1807,6 +1818,31 @@ mod tests {
         assert_eq!(words[5], id + 100);
         assert_eq!(words[1], n);
         words[..n as usize / 4].to_vec()
+    }
+
+    #[test]
+    fn host_info_priority_fields_follow_xnu_order() {
+        let expected = [80, 80, 64, 31, 0, 0, 0, 79];
+        for cap in 0..=9 {
+            let reply = wire_reply(MIG_host_info, Kobj::kHost, 0, &[5, cap]);
+            assert_eq!(reply[9], cap.min(8));
+            assert_eq!(&reply[10..], &expected[..cap.min(8) as usize]);
+        }
+    }
+
+    #[test]
+    fn host_info_checks_wire_size_and_capacity() {
+        for id in [MIG_host_info, MIG_host_statistics_from_user, MIG_host_statistics64_from_user] {
+            for input in [&[1][..], &[1, 2, 3]] {
+                assert_eq!(wire_reply(id, Kobj::kHost, 0, input)[8] as i32, -304);
+            }
+        }
+        for (flavor, count) in [(3, 2), (11, 1), (12, 2)] {
+            let call = |cap| wire_reply(MIG_host_info, Kobj::kHost, 0, &[flavor, cap]);
+            assert_eq!(call(count - 1)[8], KERN_INVALID_ARGUMENT as u32);
+            assert_eq!(call(count)[9], count);
+            assert_eq!(host_info(flavor as i32, &mut [], count), 0);
+        }
     }
 
     #[test]

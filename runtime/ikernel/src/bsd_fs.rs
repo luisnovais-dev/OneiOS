@@ -900,6 +900,43 @@ struct Statfs64 {
     reserved: [u32; 8],
 }
 
+fn mount_type(kind: &CStr) -> i32 {
+    if kind == c"apfs" {
+        0x1a
+    } else {
+        0x13
+    }
+}
+
+pub(crate) fn vfs_mib(mib: &[i32], old: u64, len: u64, new: u64) -> Sys {
+    if mib.get(1) != Some(&0) {
+        return Sys::fail(d::ENOENT_);
+    }
+    if new != 0 {
+        return Sys::fail(d::EPERM_);
+    }
+    let reply = |bytes: &[u8]| crate::bsd_sysctl::read_blob(bytes.as_ptr().cast(), bytes.len() as u64, old, len);
+    match mib {
+        [3, 0, 1] => reply(&(mount_type(c"apfs") + 1).to_ne_bytes()),
+        [3, 0, 2, kind] => {
+            let (name, flags) = match *kind {
+                0x1a => (c"apfs", 0x1000i32),
+                0x13 => (c"devfs", 0x04000000i32),
+                _ => return Sys::fail(d::ENOTSUP_),
+            };
+            let count = active_mounts_vec().iter().filter(|m| mount_type(m.kind) == *kind).count() as i32;
+            // Darwin arm64 struct vfsconf has reserved words surrounding the public fields.
+            let mut conf = [0u8; 40];
+            conf[4..4 + name.to_bytes().len()].copy_from_slice(name.to_bytes());
+            conf[20..24].copy_from_slice(&kind.to_ne_bytes());
+            conf[24..28].copy_from_slice(&count.to_ne_bytes());
+            conf[28..32].copy_from_slice(&flags.to_ne_bytes());
+            reply(&conf)
+        }
+        _ => Sys::fail(d::ENOENT_),
+    }
+}
+
 fn statfs64_full(mount: &ResolvedMount, hs: &libc::statfs) -> Statfs64 {
     let mut out: Statfs64 = unsafe { zeroed() };
     out.bsize = 4096;
@@ -914,7 +951,7 @@ fn statfs64_full(mount: &ResolvedMount, hs: &libc::statfs) -> Statfs64 {
     out.bavail = available / u64::from(out.bsize);
     out.files = hs.f_files as u64;
     out.ffree = hs.f_ffree as u64;
-    out.kind = if mount.kind == c"apfs" { 0x1a } else { 0x13 };
+    out.kind = mount_type(mount.kind) as _;
     out.fsid = [mount.fsid, out.kind as i32];
     out.flags = mount.flags;
     copy_cstr(&mut out.fstypename, mount.kind.to_bytes());
@@ -1854,7 +1891,7 @@ unsafe fn fs_call_inner(c: &mut Ctx, n: c_int, a: &[u64], out: &mut Sys) -> bool
         // Same strategy as F_FULLFSYNC / F_BARRIERFSYNC in do_fcntl: keep SQLite and app
         // installs from stalling on host block-device flushes during boot.
         // A pipe or a socket has nothing to write out: EINVAL.
-        B_fsync | B_fsync_nocancel => {
+        B_fsync | B_fsync_nocancel | B_fdatasync => {
             let mut st = zeroed::<libc::stat>();
             if libc::fstat(a[0] as c_int, &mut st) != 0 {
                 Sys::fail(d::EBADF_)
@@ -1934,15 +1971,19 @@ unsafe fn fs_call_inner(c: &mut Ctx, n: c_int, a: &[u64], out: &mut Sys) -> bool
         B_getdtablesize => Sys::ok(1000),
         // umask_extended(newmask, xsecurity): XNU sets the mask and does not look at xsecurity.
         B_umask | B_umask_extended => Sys::ok(u64::from(libc::umask(a[0] as libc::mode_t))),
-        B_mkfifo | B_mkfifo_extended => {
+        B_mkfifo | B_mkfifo_extended | B_mkfifoat => {
             // mkfifo_extended(path, uid, gid, mode, xsecurity): as mkdir_extended.
             let refused = if n == B_mkfifo_extended { copy_in_filesec(a[4]) } else { 0 };
             if refused != 0 {
                 *out = Sys::fail(refused);
                 return true;
             }
-            let mode = a[if n == B_mkfifo_extended { 3 } else { 1 }];
-            let e = at(d::AT_FDCWD_, a[0], false, &mut hp, None);
+            let (dirfd, name, mode) = match n {
+                B_mkfifoat => (a[0] as c_int, a[1], a[2]),
+                B_mkfifo_extended => (d::AT_FDCWD_, a[0], a[3]),
+                _ => (d::AT_FDCWD_, a[0], a[1]),
+            };
+            let e = at(dirfd, name, false, &mut hp, None);
             if e != 0 {
                 Sys::fail(e)
             } else if crate::bsd::sandbox::host_path_denied(cbuf(&hp), true) {
@@ -2514,6 +2555,22 @@ mod tests {
     }
 
     #[test]
+    fn mkfifoat_checks_the_name_and_relative_descriptor() {
+        let mut ctx = Ctx { uc: null_mut(), th: null_mut() };
+        let mut out = Sys::default();
+        let page = crate::vm::test_guest_page();
+        unsafe {
+            core::ptr::copy_nonoverlapping(b"pipe\0".as_ptr(), page as *mut u8, 5);
+        }
+        assert!(fs_call(&mut ctx, B_mkfifoat, &[u64::MAX, page, 0o600], &mut out));
+        assert_eq!(out.err, d::EBADF_);
+        assert!(fs_call(&mut ctx, B_mkfifoat, &[u64::MAX, 0, 0o600], &mut out));
+        assert_eq!(out.err, d::EFAULT_);
+        unsafe {
+            libc::munmap(page as *mut _, crate::vm::kPage as usize);
+        }
+    }
+    #[test]
     fn pipe_poll_select_and_misc_calls() {
         let mut ctx = Ctx { uc: null_mut(), th: null_mut() };
         let mut out = Sys::default();
@@ -2567,8 +2624,10 @@ mod tests {
         assert_eq!(ready, [0, 64, 99]);
 
         // XNU syncs no pipe (iDroid #3515).
-        assert!(fs_call(&mut ctx, B_fsync, &[rfd as u64], &mut out));
-        assert_eq!(out.err, d::EINVAL_);
+        for op in [B_fsync, B_fsync_nocancel, B_fdatasync] {
+            assert!(fs_call(&mut ctx, op, &[rfd as u64], &mut out));
+            assert_eq!(out.err, d::EINVAL_);
+        }
         unsafe {
             libc::close(rfd);
             libc::close(wfd);

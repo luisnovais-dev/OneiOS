@@ -13,8 +13,9 @@ hosted build remains unchanged. It is removed only after the replacement is
 phone-validated with the required hardware features and safe return.
 
 The original [Rust port baseline](https://github.com/tiann/iDroid/tree/23408440acd7d2b1155d2ba399cb14f0999a1724)
-predates the [current guest build pin](https://github.com/tiann/iDroid/tree/409148180bd899feae6a7394d98bbe96addc552f).
-The GPL-3.0-or-later submodule, C++ reference and guest builder use `40914818`.
+predates the [current guest build pin](https://github.com/tiann/iDroid/tree/1a7bdada05131e92e64c99215f5cbeb6381c6528).
+The GPL-3.0-or-later submodule, C++ reference and guest builder use `1a7bdada`.
+The [per-commit ledger](port-handoff/idroid-1a7bdada.md) records native ports and differences.
 The [native GPU stack](port-handoff/gpu-patches.md) now uses that same revision for its lock, manifests, headers and Vulkan shim.
 The [December 20 reference update](https://github.com/tiann/iDroid/compare/ab9709aa20dbaf95ee869b212f636d0078855cc0...60710777dd401b5d7846961d7ba6aebc6b7b0851)
 ports the applicable upstream kernel, GPU host, host bridge, DNS bridge, and `fwprep` changes to OneiOS. Its [port notes](port-handoff/idroid-225b97ce.md)
@@ -700,6 +701,25 @@ chronod, SpringBoard and backboardd across two power-key cycles. All five repair
 ClockPoster identifiers persisted. The panel returned from AOD to ON in 8 ms
 and 2 ms respectively, so these cycles do not establish sustained AOD.
 PassbookWidgetsExtension-iPhone still ended twice by host signal 9.
+
+### S25 FE SpringBoard startup
+
+On [#621](https://github.com/akshaynexus/OneiOS/issues/621) the S25 FE ran the boot animation and
+reported `chronod startup: BackBoard swaps ready`. The earlier recovery for a compositor that never swapped
+cannot address this case. The 24C69 iKernel session can now give a blocked first SpringBoard launch one retry.
+
+The signed helper reads the same `com.apple.springboard.finishedstartup` and
+`com.apple.springboard.hasBlankedScreen` states as `oneios-bootstat`. After 90 seconds of startup, if
+both states are clear, it asks the main queue to acknowledge a callback. After another 30 seconds, it
+exits its own process only if there was no acknowledgement and both states are still clear. Launchd can then
+start SpringBoard again. A failed state read, a response, a blanked screen or a completed launch disarms
+recovery. A shared iKernel flag is consumed once per session. No timer runs in the replacement process.
+
+Host tests simulate both deadlines, notification failures, late launches, a responsive main queue,
+process changes and the one-retry limit. The affected phone has not booted this fix. Check for
+`ikernel: S25 FE: arming SpringBoard startup guard once (24C69)`, a usable Lock Screen after the logo
+and a clean return to One UI. A first frame alone only proves display output. A responsive SpringBoard
+waiting on another service is outside this recovery condition.
 
 ### BackBoard that never opens its input devices
 

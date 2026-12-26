@@ -15,6 +15,27 @@ use crate::proc;
 use crate::trap::{Ctx, Sys};
 use crate::{bsd_fs, bsd_net, memobj, vm};
 
+pub(crate) fn proc_number(name: &[u8]) -> Option<c_int> {
+    if name.is_empty() {
+        return None;
+    }
+    name.iter().try_fold(0i32, |v, &b| {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        v.checked_mul(10)?.checked_add(i32::from(b - b'0'))
+    })
+}
+
+#[test]
+fn proc_number_accepts_only_complete_nonnegative_decimal_ids() {
+    for name in [b"".as_slice(), b"+1", b"-1", b"1a", b" 2", b"2147483648", b"99999999999999999"] {
+        assert_eq!(proc_number(name), None);
+    }
+    assert_eq!(proc_number(b"0"), Some(0));
+    assert_eq!(proc_number(b"2147483647"), Some(i32::MAX));
+}
+
 fn exe_name(path: &[u8]) -> &[u8] {
     match path.iter().rposition(|&b| b == b'/') {
         Some(s) => &path[s + 1..],
@@ -36,10 +57,21 @@ fn copy_out(buf: u64, cap: u64, src: &[u8]) -> Sys {
     Sys::ok(len as u64)
 }
 
-/// strncpy(dst, src, n) into a zeroed buffer.
-fn strncpy(dst: &mut [u8], src: &[u8]) {
-    let n = src.len().min(dst.len());
+fn proc_name(dst: &mut [u8], src: &[u8]) {
+    let n = src.len().min(dst.len().saturating_sub(1));
     dst[..n].copy_from_slice(&src[..n]);
+    dst[n..].fill(0);
+}
+
+#[test]
+fn proc_name_terminates_both_info_widths() {
+    for len in [16, 32] {
+        let mut buf = [0xff; 32];
+        for n in [0, len - 1, len, len + 1] {
+            proc_name(&mut buf[..len], &[b'a'; 33][..n]);
+            assert_eq!(buf[..len].iter().position(|&b| b == 0), Some(n.min(len - 1)));
+        }
+    }
 }
 
 fn put_u32s(b: &mut [u8], v: &[u32]) {
@@ -123,11 +155,8 @@ fn visible_fd_count_for_host_pid(target: i32, caller: i32, hp: c_int) -> u32 {
             if ent.is_null() {
                 break;
             }
-            let first = (*ent).d_name[0] as u8;
-            if !first.is_ascii_digit() {
-                continue;
-            }
-            let fd = libc::atoi((*ent).d_name.as_ptr());
+            let name = core::ffi::CStr::from_ptr((*ent).d_name.as_ptr());
+            let Some(fd) = proc_number(name.to_bytes()) else { continue };
             if !is_hidden_fd(target, caller, fd, skip) {
                 count = count.saturating_add(1);
             }
@@ -371,11 +400,8 @@ pub fn proc_info(_c: &mut Ctx, a: &[u64]) -> Sys {
                             if ent.is_null() {
                                 break;
                             }
-                            let first = (*ent).d_name[0] as u8;
-                            if !first.is_ascii_digit() {
-                                continue;
-                            }
-                            let fd = libc::atoi((*ent).d_name.as_ptr());
+                            let name = core::ffi::CStr::from_ptr((*ent).d_name.as_ptr());
+                            let Some(fd) = proc_number(name.to_bytes()) else { continue };
                             if is_hidden_fd(pid, caller, fd, skip) {
                                 continue;
                             }
@@ -419,8 +445,8 @@ pub fn proc_info(_c: &mut Ctx, a: &[u64]) -> Sys {
                         0,
                     ];
                     put_u32s(&mut b[..48], &v);
-                    strncpy(&mut b[48..64], exe_name(tpath));
-                    strncpy(&mut b[64..96], exe_name(tpath));
+                    proc_name(&mut b[48..64], exe_name(tpath));
+                    proc_name(&mut b[64..96], exe_name(tpath));
                     let nfiles = visible_fd_count(pid, caller);
                     b[96..100].copy_from_slice(&nfiles.to_ne_bytes());
                     let pgid = pid as u32;
@@ -438,7 +464,7 @@ pub fn proc_info(_c: &mut Ctx, a: &[u64]) -> Sys {
                     let mut b = [0u8; 64];
                     let v: [u32; 4] = [pid as u32, info.ppid as u32, pid as u32, 2];
                     put_u32s(&mut b[..16], &v);
-                    strncpy(&mut b[16..32], exe_name(tpath));
+                    proc_name(&mut b[16..32], exe_name(tpath));
                     let tail: [u32; 7] = [0x10 /*LP64*/, cr.euid, cr.egid, cr.ruid, cr.rgid, cr.svuid, cr.svgid];
                     put_u32s(&mut b[32..60], &tail);
                     copy_out(buf, cap, &b)

@@ -8,9 +8,10 @@ installation needs no new Data seed. The runtime package contains the startup co
 Mescal client and Apple assets remain local to the installed image or its add-on.
 
 1. Before launchd, xnuhost runs `oneios-tool sapd native --runtime /data/runtime` in the switch namespace. The image's
-   `kernel.kc.gpuaddon` takes precedence for SAPD. A GPU-only sidecar (or no sidecar on an iKernel-only
-   build such as 24C69) allows the local `overlay/userland/sapd` kit or the owner-staged `/data/sapd-kit`
-   directory (mounted read-only by `oneios_switch.sh`). A disabled or incomplete SAPD sidecar prevents
+   `kernel.kc.gpuaddon` takes precedence when it contains SAPD service files or policy. A GPU add-on
+   carrying only compatibility libraries and `addons/oneios-anisetted` leaves service selection unchanged.
+   The local `overlay/userland/sapd` kit, the owner-staged `/data/sapd-kit` directory (mounted read-only
+   by `oneios_switch.sh`) or the matching runtime can still supply services. A disabled SAPD sidecar prevents
    fallback. An overlay containing the service configuration without its enable marker also blocks
    a separately staged kit, preserving `--disable-sapd` across runtime updates. The tool checks the
    enabled marker, service configuration, iOS Mach-O types, sidecar CDHashes
@@ -69,6 +70,28 @@ To verify the exact revision, compare the SHA-256 of
 `<ikernel-scratch>/native-sapd/payload/lib/liboneios-appleid.dylib` with the Apple ID library
 from the selected runtime add-on. Mount and injection logs alone cannot identify the library revision
 or establish successful sign-in.
+
+### Account sign-in after a Store request
+
+The [S26 Ultra report](https://github.com/akshaynexus/OneiOS/issues/623) on SM-S948B,
+OneOS 0.5.243, runtime 0.1.121 and native iOS 27.3 (24C69) describes a working catalog
+and a failed sign-in. The session shows the staged kit mounted and injection requested for
+`akd` and `accountsd`. It contains no sign-in error chain. The cause on that phone is unconfirmed.
+
+Host tests reproduced two transport problems in that runtime. A Store lookup returning HTTP 503
+could block an account lookup in the same process. The shim now tracks the 2–16 second cooldown
+separately for the account and Store endpoints. A read timeout could also replay an already
+sent request. Only a transient connection failure before sending can trigger a second attempt.
+Both attempts share the 12-second background budget. The main thread keeps its single 250 ms budget.
+
+The regression checks passed in `kernel/tests/host.sh`. The arm64e shim passed
+`oneios-tool build guest compat` and `oneios-tool ios macho-check` against iOS 27 stubs.
+The fix has not been booted on a phone. During a fresh native session, run
+`oneios-tool phone pull-log DIR --native` after sign-in and check the `sign-in` and
+`store-account` steps in `DIR/ioslog-appleid.txt`. Keep the logs private and share only
+redacted error domains and codes.
+
+### Native session evidence
 
 During the [S26 Ultra report](https://github.com/akshaynexus/OneiOS/issues/468), both 24C69
 sessions recorded `ikernel: sapd: off (no staged SAPD kit ...)`. On a host fixture the runtime's
