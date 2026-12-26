@@ -298,14 +298,34 @@ the owner. The `/track` skill (`.claude/skills/track/SKILL.md`) has the commands
 
 In this fork the section above about `akshaynexus/OneiOS` / `s24-ultra` is upstream's; use the target below.
 
-This port's per-phone status is on the iOSOnAnd tracker (https://hackios.appaiproxy.com/device/s23), repo julfy-0/OneiOS-S23, phone s23.
-Follow the iosonand-tracker skill (.claude/skills/iosonand-tracker/SKILL.md; latest at https://hackios.appaiproxy.com/SKILL.md):
-   * CLI: TRACKER_URL=https://hackios.appaiproxy.com node ~/.local/share/iosonand/cli.mjs (keep it outside the repo; read and check its sha256 when downloaded or updated)
-   * first use: ask the user once how tracker updates and release posts should go (auto, ask or off) and save the answers in ~/.config/iosonand/agent-prefs.json (never committed)
-   * read first: <CLI> status-get --device s23; the area slugs: <CLI> areas
-   * record after a phone boot: <CLI> status-set s23 <area> works|in-progress|broken --detail "<phone model, build, date, log line>" --source "<public commit, doc or issue URL>" --os ios|macos|tvos --version "<e.g. iOS 27.2>"
-   * GPU acceleration and issues: <CLI> gpu-set s23 ... and <CLI> gpu-issue-add s23 ...; notable extra hardware: <CLI> feature-add s23 ...
-   * release updates (per posts pref): <CLI> update s23 --text "<release summary and URL>" (post-add is for Reddit links only)
-   * images and videos: always ask and show the exact file and caption before any --photo, media-upload or update with files, even when updates are set to auto
-   * no personal data, no vendor files, no keys in git; only claim what a log, capture or pushed doc shows; unproven stays unknown
-   * tracker unreachable: <CLI> queue status-set ..., then <CLI> flush later
+This port's per-phone status is on the iOSOnAnd tracker (https://hackios.appaiproxy.com/device/s23-ultra), repo
+luisnovais-dev/OneiOS, phone s23-ultra. Follow the `iosonand-tracker` skill
+(`.claude/skills/iosonand-tracker/SKILL.md`; latest at https://hackios.appaiproxy.com/SKILL.md):
+
+- keep `cli.mjs` outside the repo (`~/.local/share/iosonand/cli.mjs`) and read/verify its sha256 before running;
+- ask the user once how tracker updates and release posts should go (`auto`, `ask`, `off` in
+  `~/.config/iosonand/agent-prefs.json`) and update after a phone boot or release as they chose;
+- pass `--repo luisnovais-dev/OneiOS` on report reads and writes;
+- always ask and show the file and caption before uploading any image or video, even when updates are `auto`;
+- never include personal data, vendor files or keys, and only claim what a log, capture or pushed doc shows.
+
+## This fork (luisnovais-dev/OneiOS)
+
+- Target: Galaxy S23 Ultra `SM-S918B` (dm3q, SM8550), native `engine=ikernel`. See [docs/s23-ultra.md](docs/s23-ultra.md).
+- Sync with `upstream` (`akshaynexus/OneiOS` `main`) before each piece of work. Never push to upstream.
+- Development must work on macOS and Linux Mint.
+- Ask before anything that unlocks, erases or flashes the phone.
+- Rust for new logic; C/C++ only for XNU, IOKit, existing patches or vendor ABIs; Python only for small dev scripts.
+- **No wrappers.** Never shell out to `oneios-tool` or `op10tool` from port code (no `std::process::Command`, no
+  scripts parsing their output, no argument forwarding). Call the libraries. Use workspace/path dependencies here;
+  outside OneiOS pin only the library, at a full commit SHA. An existing command that covers a task is documented for
+  manual use, not wrapped. Run `cargo check`/`cargo test` for affected code with both binaries absent from `PATH`.
+
+| Task | Package (under `tools/oneios-tool/crates/`, rev `bc70cf2ad8e6ad4ab2e4d63434fb1f783d822658`) | API |
+|---|---|---|
+| ADB staging, live log | `oneios-phone` | `phone::stage`, `log::log` |
+| Saved xnuhost sessions | `oneios-log` | `parse::parse` |
+| iOS unified log | `oneios-ioslog` | `health::read` |
+| Kernel panics, DWARF | `oneios-ksym` | `panic::blocks`, `Index::resolve` |
+| dyld cache addresses | `oneios-sym` | `Index::name` |
+| IPSW ranges, IM4P, APFS | `oneios-image` | `remotezip::RemoteZip`, `im4p::decode`, `apfs::ApfsTree` |
