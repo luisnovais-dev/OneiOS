@@ -49,6 +49,45 @@ from `24B156` or `24C69` (see [building.md](building.md)), so this image is not 
 The ASoftware iOS app's rooted mode was run on this phone before this fork. Its logs name the engine
 `bin/xnuhost` and a Darwin 25.5.0 kernel: that is hosted XNU in a takeover session, **not** iKernel.
 
+## Boot 1 (2026-12-26, iKernel, iOS 27.3 24C69)
+
+OneOS app 0.5.243, runtime 0.1.120 (`e4d40073cb95`), `engine=ikernel`, takeover, `ram=all`, 3088x1440 at 120 Hz,
+`native-cellular=0` (default). Session 13:08:59 to 14:26:39. One boot, observed on the phone by its owner and
+checked against `xnuhost.log`, `logcat` and `dmesg` (logs kept outside the repo).
+
+From the tap on "Switch to iOS": boot screen 4:05 (includes the first root preparation), Apple logo 4:22, lock
+screen 5:57.
+
+| Area | Seen |
+|---|---|
+| Boot, touch, buttons, S Pen | Home Screen; swipes, pinch, volume, power and S Pen with no noticeable delay |
+| GPU / Metal | UI and apps render through reims-vgpu and metal2vulkan (Metal to Vulkan) on KGSL; presents all `ok` |
+| Audio, haptics, brightness, battery | work; auto-brightness changes the panel; battery percent matches |
+| Wi-Fi, Safari, App Store browsing | work |
+| Keyboard, rotation | work; redraw stutters after a rotation |
+| Return (Volume Up + Down, 3 s) | works; the kernel did not reboot, Android userspace restarted (about 22 s) |
+| Camera | preview on all cameras and flashlight work; capture faults below |
+| Apple Account | App Store sign-in: "Verification failed" |
+| Cellular | not available: off by default in iKernel (`native-cellular=1` with `sync-v54` not tried) |
+| Face ID, raise to wake | do not work |
+
+Faults seen:
+
+- A freeze of several seconds around 13:24. The log shows about 13 s with almost no frames. Cause unknown.
+- At about 14:08 SpringBoard aborted (`BLS DSM watchdog: transition to displayMode:Off`) after heavy Maps use and
+  came back at the lock screen.
+- Maps: slow first open, then wrong colors on the panel (water alternates yellow and blue) while the iOS screenshot
+  of the same screen is correct. Cause unknown; every swap in the log is `BGRA`.
+- Memory pressure: jetsam shed widgets, posters and WebKit processes (415 log lines, memory levels 7 to 11).
+  Widgets stayed loading and Safari reloaded the page on YouTube. That the shedding causes those two is a guess.
+- Camera app: RAW capture ends it (`rawFileType must be present in self.availableRawPhotoFileTypes`); it also ended
+  with `Output can't be nil`, and the log has `RAWN guest render failed`. Seen on the phone: stills only at 48 MP on
+  wide and ultra-wide, none on telephoto, rear video only at 120 fps on the main camera, front video does not play.
+- Photos: the share sheet and panorama hang; iOS's watchdog ends the app (`0x8BADF00D`). Safari's share sheet
+  renders; AirDrop shows a blank sheet.
+- Heat: case 51.8 C and SoC 91.1 C at most (below the 55 C return limit).
+- Kernel log: `kgsl ... CP: AHB bus error` repeats through the whole session (about 7,900 lines). Effect unknown.
+
 ## Development hosts
 
 | Need | macOS (Apple Silicon) | Linux Mint |
