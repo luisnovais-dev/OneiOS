@@ -13,7 +13,7 @@ been run on it by this fork: **boot state of OneiOS on this unit is unknown**.
 | Android | 17 (One UI 9.0), `CP2A.260605.016.S918BXXSAGZK4`, security patch 2026-11-05 |
 | Kernel | `5.15.197-android13-8-34343818-abS918BXXSAGZK4` |
 | Bootloader | locked (`vbmeta` locked, verified boot green, warranty bit 0) |
-| Root | temporary, KernelSU `samsung-v2.2`; SELinux enforcing |
+| Root | temporary (lost on reboot), KernelSU `samsung-v2.2`; SELinux enforcing. See below |
 | CPU | cpu0-2 Cortex-A510 (2.016 GHz), cpu3-4 A715 and cpu5-6 A710 (2.803 GHz), cpu7 X3 (3.36 GHz); `core_ctl` on cpu0, cpu3, cpu7; 4 KiB pages |
 | GPU | Adreno740v2, `/dev/kgsl-3d0`, max 719 MHz |
 | Virtualization | `/dev/gunyah` present (root only), no `/dev/kvm` |
@@ -21,6 +21,19 @@ been run on it by this fork: **boot state of OneiOS on this unit is unknown**.
 | Panel | modes up to 1440x3088 at 120 Hz; was set to 1080x2316 when read |
 
 `CPU` core names follow each core's MIDR part number.
+
+## Root
+
+Rooted without unlocking the bootloader, following the guide of
+[dtechterminal/s23-ultra-tweaks](https://github.com/dtechterminal/s23-ultra-tweaks#-what-you-need):
+[DFRoot](https://github.com/diabl0w/DFRoot) plus its
+[KernelSU app](https://github.com/diabl0w/KernelSU/releases/tag/samsung-v2.2), then **LAUNCH ROOT** in DFRoot.
+Nothing is flashed. The `s23_ultra_tweaks` module of that project was installed when the facts above were read.
+
+## Installed iOS image
+
+The phone holds the ASoftware app's image set, iOS 27.0.1 `24A446` (iPhone18,2). OneiOS iKernel prepares its root
+from `24B156` or `24C69` (see [building.md](building.md)), so this image is not used for iKernel here.
 
 ## Against upstream reports
 
@@ -41,7 +54,7 @@ The ASoftware iOS app's rooted mode was run on this phone before this fork. Its 
 | Need | macOS (Apple Silicon) | Linux Mint |
 |---|---|---|
 | Rust | rustup, targets `aarch64-linux-android`, `aarch64-unknown-none`; `rustfmt`, `clippy` | same |
-| Android NDK 28.2 | set `NDK` if the SDK is not in `~/Library/Android/sdk` | `~/Android/Sdk` or `NDK` |
+| Android NDK 28.2 | `~/Library/Android/sdk/ndk/28.2.13676358` | `~/Android/Sdk` or `NDK` |
 | iOS user-space parts | Xcode with the iOS platform | xtool and an Xcode `.xip` |
 | Reading APFS volumes | `hdiutil` | `apfs-fuse` |
 | Kernel toolchain | Xcode clang | `libdispatch-dev libblocksruntime-dev` |
