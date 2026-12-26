@@ -2,7 +2,8 @@
 
 The upstream host row is `galaxy-s23-ultra` ([profile](../profiles/host-galaxy-s23-ultra-sm8550.toml),
 [s23.md](s23.md)). This page records one `SM-S918B`, read over adb as root on 2026-12-26. The first OneiOS iKernel session on it reached the Home Screen and returned to One UI
-(see [Boot 1](#boot-1-2026-12-26-ikernel-ios-273-24c69)).
+(see [Boot 1](#boot-1-2026-12-26-ikernel-ios-273-24c69); point by point in Portuguese, with the issues, in
+[s23-ultra-boot1.md](s23-ultra-boot1.md)).
 
 ## Device facts (read on the phone)
 
