@@ -119,7 +119,11 @@ Only `runtime/bin/ikernel` was replaced; each build is `cb8039f2` with one chang
   swapped colors, as at boot 1.
 - Inferred from the code, not proven: `containermanager` asks the voucher for `BANK_PERSONA_TOKEN`, which `ikernel`
   does not answer. The fix to try is answering it and keeping the delivery.
-- This is a test binary, not a release. Runtime 0.1.122 as published still has the fault on this phone.
+- With the upstream fix instead (`6e806057` and `ba09643e` merged, voucher delivery kept): Safari, Maps and News
+  open. At 21:21 there was no error 76, no guest process death and no `INVALID_PERSONA` line. The two persona unit
+  tests passed on the phone. The cause is the UID 501 persona unique string that `ikernel` seeded as `mobile`.
+  The `BANK_PERSONA_TOKEN` inference above was not the needed fix: delivery works once the name matches.
+- These are test binaries, not a release. Runtime 0.1.122 as published still has the fault on this phone.
 
 ## Development hosts
 
