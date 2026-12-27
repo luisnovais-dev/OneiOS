@@ -125,6 +125,22 @@ Only `runtime/bin/ikernel` was replaced; each build is `cb8039f2` with one chang
   The `BANK_PERSONA_TOKEN` inference above was not the needed fix: delivery works once the name matches.
 - These are test binaries, not a release. Runtime 0.1.122 as published still has the fault on this phone.
 
+## Test run with the upstream persona fix (2026-12-26, 21:25 to 21:35)
+
+`ikernel` from `cb8039f2` plus `6e806057` and `ba09643e`; the rest of the stage is 0.1.122. Times are what the user saw.
+
+- Works: Safari and YouTube; widgets reload quickly; Maps is much more responsive; waking after lock is much better;
+  audio and Wi-Fi; the Apps page of the App Store loads (it failed before).
+- Camera: after leaving the camera and coming back, the telephoto takes no photo and switching cameras fails; video
+  is as before. The log has `cameracaptured` ending four times on `NSInvalidArgumentException`, `Output can't be nil`.
+- Panorama loads slowly and lags.
+- Share: still faulty. AirDrop from Safari now opens its page but does not find a nearby MacBook Air M1.
+- App Store sign-in: `verification failed`. iOS's log has `AKAnisetteError -8004` and `AKUnderlyingADIErrors -45062`.
+  Only `ikernel` was replaced, so upstream's sign-in work may be incomplete here.
+- Mobile data: not working.
+- Heat: very hot while switching camera modes. Over the session the case reached 52.6 C and the battery 46.8 C.
+- No error 76 and no system app launch failure.
+
 ## Development hosts
 
 | Need | macOS (Apple Silicon) | Linux Mint |
