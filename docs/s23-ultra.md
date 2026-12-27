@@ -198,6 +198,11 @@ upstream `67e7fafa`) passed a duration where `oneios_loopback_http_request` take
 failed before connecting: sapd's log had no `note:` line, the phone's serial was never replaced by the provider's,
 and `/reprovision` never arrived. Fixed and built; not yet run on the phone.
 
+Test with the deadlines fixed, on runtime 0.1.124 (2026-12-27 12:05 UTC): on the first 433 the provider provisioned
+again (200) and sapd's log got the note. A second 433 followed 31 s later, the password request went out with the
+provider's machine at 12:06:22 and the owner saw "Verification failed". That request's answer had not reached the
+stored log when it was read, so why sign-in still fails is not known.
+
 ## Camera stills (issue #7), analysis of the 21:25 run
 
 From `xnuhost.log` and iOS's log of the run above. Upstream `main` up to `802e49da` (0.1.123) changes no camera code.
