@@ -28,10 +28,17 @@ the Mali-G68 MC4 driver lacked `shaderOutputLayer` and allowed 512 compute workg
 where Metal2Vulkan requires 1024. The [Galaxy Tab A9](https://github.com/akshaynexus/OneiOS/issues/613)
 reported Vulkan 1.3 and still failed the check. A Vulkan version alone cannot establish support.
 
-OneOS checks known models and codenames before setup. Unlisted devices still get a hardware
-check. The runtime flags confirmed incompatibilities with `ONEIOS_GPU_UNSUPPORTED` while Android
+OneiOS checks known models and codenames before setup. The automatic runtime profile also
+rejects the [Galaxy A07](https://github.com/akshaynexus/OneiOS/issues/620) (`SM-A075F`, `a07`)
+and [Galaxy A24](https://github.com/akshaynexus/OneiOS/issues/640) (`SM-A245F`, `a24`)
+before launching the GPU host. Other variants still get a hardware check.
+The runtime flags confirmed incompatibilities with `ONEIOS_GPU_UNSUPPORTED` while Android
 is still running. Follow [Mali support in #549](https://github.com/akshaynexus/OneiOS/issues/549)
 for these refusals. If a helper is missing or the check times out, investigate that error separately.
+
+On the [Snapdragon S22](s22.md#base-galaxy-s22-with-automatic-ikernel-detection), Android's Vulkan 1.1
+declaration describes the system driver. On SCG13 and SM-S9010 with matching SM8450 hardware the app
+defers to the live Metal check because iKernel can use the bundled Turnip driver.
 
 Check for `reims-vgpu: hardware Metal via Vulkan on`, `gpu-host: hardware Metal ready on @oneios-ikernel-gpu`
 and `ikernel: scanout: first flip committed`. A GPU node or a standalone self-test cannot prove a working

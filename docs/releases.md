@@ -1,5 +1,13 @@
 # Releases
 
+## v0.1.124
+
+[OneiOS 0.1.124](https://github.com/akshaynexus/OneiOS/releases/tag/v0.1.124) · [Android app 0.5.264](https://github.com/akshaynexus/OneiOS/releases/download/v0.1.124/OneiOS-0.5.264-debug.apk) · [SAPD kit](https://github.com/akshaynexus/OneiOS/releases/tag/sapd-kit-0.1.124)
+
+The [main changelog](changelogs/v0.1.124.md) covers the OneMacOS setup files, GPU checks,
+Wi-Fi network names, return to Android and build progress. The [kit changelog](changelogs/sapd-kit-0.1.124.md)
+records the companion contents. Android revision `ed2ffbab` has version code 393.
+
 ## v0.1.123
 
 [OneiOS 0.1.123](https://github.com/akshaynexus/OneiOS/releases/tag/v0.1.123) · [Android app 0.5.262](https://github.com/akshaynexus/OneiOS/releases/download/v0.1.123/OneiOS-0.5.262-debug.apk) · [SAPD kit](https://github.com/akshaynexus/OneiOS/releases/tag/sapd-kit-0.1.123)
@@ -732,6 +740,18 @@ The runtime packages the checksum-pinned hosted XNU builds for iOS 27.2.1 (24B15
 
 [Full runtime changelog](https://github.com/akshaynexus/OneiOS/compare/v0.1.93...v0.1.94) · [Full OneOS changelog](https://github.com/akshaynexus/OneOS/compare/fa6445de...a22cd1d6)
 
+## Android compatibility in 0.1.124
+
+- **Snapdragon S22.** App revision `ed2ffbab` lets the runtime check Turnip on
+  [SCG13 and SM-S9010](s22.md#base-galaxy-s22-with-automatic-ikernel-detection) when Android advertises
+  Vulkan 1.1. The SCG13 session log confirms rendering through Turnip. Host tests cover both app decisions.
+
+- **GPU compatibility.** App revision `e688b1ff` and the automatic runtime profile recognize the reported
+  [Galaxy A07](https://github.com/akshaynexus/OneiOS/issues/620) and
+  [Galaxy A24](https://github.com/akshaynexus/OneiOS/issues/640) before setup.
+  The app shows **GPU not supported** and suppresses new and queued unsupported-device reports.
+  See [GPU checks](gpu.md) for the exact models. Host-tested only.
+
 ## Unreleased native runtime
 
 - **iDroid 60710777.** The reference, guest sources and [native GPU build](port-handoff/gpu-patches.md)
@@ -1401,6 +1421,15 @@ oneios-tool build package 0.1.7-dev                  # -> out/release/oneios-run
 
 ## CI and releases
 
+The [OneMacOS setup failure on the S26 Ultra](https://github.com/akshaynexus/OneiOS/issues/644)
+also affects other phones using v0.1.123. The published runtime lacks `lib/guest-mac/`.
+For runtime releases, including manual dry runs, the `macos-guest` job builds the signed guest
+with Xcode and uploads `ci-ikernel-guest-mac`. The Linux packaging job consumes it even on an iOS
+guest cache hit and runs `.github/scripts/check-mac-guest.sh` with `ONEIOS_REQUIRE_MAC_GUEST=1`.
+On Linux, `oneios-tool release` cross-compiles the guest with the SDK in `out/macos-sdk/`
+or `MACOS_SDK`. It checks for a full SDK or a complete prebuilt guest before building
+and checks the extracted archive before publishing. See [building](building.md) for local staging.
+
 The hosted guest seed is [v0.1.123](https://github.com/akshaynexus/OneiOS/releases/tag/v0.1.123)
 from [055a7f22](https://github.com/akshaynexus/OneiOS/commit/055a7f22556475d49e7712c33423be08d5b7e833).
 The public runtime digest matches the local archive and its manifest records a clean build.
@@ -1424,6 +1453,7 @@ the hosted Metal plug-in for a selected target.
 plan ──┬── checks       ubuntu-24.04   submodule guard, tracked-files, invariants, bash -n, shellcheck, cargo fmt --check (~20s)
        ├── host-test-shards ubuntu-24.04 tool/iKernel tests, ELF and host scripts, runtime units/lint/ARM64 → host-tests
        ├── reims        ubuntu/xcode   tries xcode-27 (30s acquire timeout), else falls back to Linux iOS cross-compile
+       ├── macos-guest  xcode-27       OneMacOS graphics, audio, DNS and input for runtime releases
        ├── runtime      ubuntu-24.04   runtime/package/test.sh, oneios-tool build package, drm2kgsl/elf/members/phone-tool checks
        ├── apk          ubuntu-24.04   the OneOS app (submodule app/) and its checks (skipped unless app/ changed or release)
        ├── apk-script-tests ubuntu-24.04 all StageScriptTest and OneiosScriptTest cases across ten lanes
