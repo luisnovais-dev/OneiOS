@@ -202,7 +202,7 @@ Full list: [building.md](building.md), section 0. The Linux column is from that 
 ## Runtime 0.1.123: calls and AirDrop (2026-12-27)
 
 - Calls: the maintainer placed calls on both SIMs (`native-cellular=1`; the session log shows the modem session
-  online). Incoming calls, SMS and mobile data were not reported.
+  online). SMS send and receive also work. Incoming calls and mobile data were not reported.
 - AirDrop: neither the phone nor a MacBook Air M1 lists the other. The AWDL radio works (the two see each other as
   peers), the phone receives the Mac's Bluetooth advertisement and starts its AirDrop server, and the share sheet
   logs `no AirDrop nodes discovered`. This replaces the earlier guess that AWDL was missing. Cause not proven
