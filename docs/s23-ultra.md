@@ -169,6 +169,20 @@ Next: test runtime and kit 0.1.123 on this phone. On 2026-12-27 the runtime 0.1.
 still the old one. Proof lines: no "unexpected
 ABI" for the `AKAnisetteProvisioningService` hook, no `status code: 433`, no `-45062`, and a signed-in account.
 
+### Test with runtime and kit 0.1.123 (2026-12-27): sign-in still fails
+
+Runtime 0.1.123 and `sapd-kit-0.1.123` (fetched on the phone with `oneios-tool sapd kit-fetch`; the old kit is kept
+as `sapd-kit.anterior`). The owner tried to sign in to the App Store and it failed.
+
+- The kit was ready and the filtered iOS log has no "unexpected ABI" line.
+- The auth mode request still got HTTP 433 twice, and both times `akd` ran `EraseAnisette`, got -45062 and reported
+  `AKAuthenticationError -7029`.
+- The basic login sheet then completed and at 10:48:21 UTC `akd` started the SRP request with the provider's machine.
+  No answer to it was logged by 10:52:31. Why is not known, and what the screen showed was not recorded.
+
+Open: why the auth mode request gets 433, why the SRP request logged no answer, and whether `akd`'s erase should go
+to `oneios-anisetted` as the store's does.
+
 ## Camera stills (issue #7), analysis of the 21:25 run
 
 From `xnuhost.log` and iOS's log of the run above. Upstream `main` up to `802e49da` (0.1.123) changes no camera code.
