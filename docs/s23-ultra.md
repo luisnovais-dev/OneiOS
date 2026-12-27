@@ -192,6 +192,12 @@ A runtime file replaced by hand is refused by the switch ("changed since it was 
 copy the phone's whole `runtime/`, put the file and its `runtime.json` entry in the copy and run
 `oneios-tool phone stage runtime-asis DIR` with iOS stopped.
 
+Second attempt with that shim (2026-12-27 11:25 UTC): the hook ran on the first 433 and the provider request returned 0.
+Four loopback calls in the shim (`oneios_signin_provider_request`, `_nac_signature`, `_machine`, `_note`, from
+upstream `67e7fafa`) passed a duration where `oneios_loopback_http_request` takes a monotonic deadline, so each one
+failed before connecting: sapd's log had no `note:` line, the phone's serial was never replaced by the provider's,
+and `/reprovision` never arrived. Fixed and built; not yet run on the phone.
+
 ## Camera stills (issue #7), analysis of the 21:25 run
 
 From `xnuhost.log` and iOS's log of the run above. Upstream `main` up to `802e49da` (0.1.123) changes no camera code.

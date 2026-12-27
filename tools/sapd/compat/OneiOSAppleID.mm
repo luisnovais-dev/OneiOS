@@ -3162,7 +3162,8 @@ NSDictionary *oneios_signin_provider_request(NSString *method, NSString *path, N
     const BOOL isMain = oneios_is_main_thread();
     NSData *json = oneios_loopback_http_request(port, path.UTF8String, method, @{@"Accept": @"application/json"}, body,
                                                 isMain ? 80 : 1000,
-                                                (int)rw_sync_http_loopback_timeout_ms(12, isMain), 65536u, status, NULL);
+                                                oneios_monotonic_ms() + rw_sync_http_loopback_timeout_ms(12, isMain),
+                                                65536u, status, NULL);
     id answer = json.length ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
     return [answer isKindOfClass:[NSDictionary class]] ? answer : nil;
 }
@@ -3174,7 +3175,8 @@ NSData *oneios_signin_nac_signature(NSData *body)
     long status = 0;
     NSData *signature = oneios_loopback_http_request((uint16_t)oneios_sapd_url().port.unsignedShortValue, "/nac/sign",
                                                      @"POST", @{@"Content-Type": @"application/octet-stream"}, body,
-                                                     250, 20000, 16384u, &status, NULL);
+                                                     250, oneios_monotonic_ms() + 20000,
+                                                     16384u, &status, NULL);
     return status == 200 ? signature : nil;
 }
 
@@ -3182,7 +3184,8 @@ NSDictionary<NSString *, NSString *> *oneios_signin_machine(void)
 {
     long status = 0;
     NSData *json = oneios_loopback_http_request((uint16_t)oneios_sapd_url().port.unsignedShortValue, "/identity",
-                                                @"GET", nil, nil, 100, 250, 1024u, &status, NULL);
+                                                @"GET", nil, nil, 100, oneios_monotonic_ms() + 250,
+                                                1024u, &status, NULL);
     if (status != 200 || json.length == 0)
         return nil;
     id machine = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
@@ -3195,7 +3198,8 @@ void oneios_signin_note(NSString *line)
     NSData *body = [line dataUsingEncoding:NSUTF8StringEncoding];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         (void)oneios_loopback_http_request((uint16_t)oneios_sapd_url().port.unsignedShortValue, "/note", @"POST",
-                                           @{@"Content-Type": @"text/plain"}, body, 250, 2000, 256u, NULL, NULL);
+                                           @{@"Content-Type": @"text/plain"}, body, 250,
+                                           oneios_monotonic_ms() + 2000, 256u, NULL, NULL);
     });
 }
 
