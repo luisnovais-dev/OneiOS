@@ -164,8 +164,26 @@ IMP g_orig_nat_erase = nullptr;
 BOOL g_h_nat_erase = NO;
 void hook_nat_erase(id self, SEL cmd, ResetCompletion completion) {
   auto orig = reinterpret_cast<decltype(&hook_nat_erase)>(__atomic_load_n(&g_orig_nat_erase, __ATOMIC_ACQUIRE));
-  ResetCompletion guarded = guard_reset(self, completion);
-  if (!completion || guarded) orig(self, cmd, guarded);
+  const bool paced = oneios_signin_retry_limit_enabled(getenv("ONEIOS_APPLEID_SIGNIN_RETRY_LIMIT"));
+  ResetCompletion guarded = paced ? guard_reset(self, completion) : completion;
+  if (completion && !guarded) return;
+
+  // CoreADI cannot erase or provision here (-45062), and the headers Apple refused are the provider's.
+  static uint64_t last_ms = 0;
+  pthread_mutex_lock(&g_retry_mu);
+  const bool provider = guarded && oneios_provider_erase_due(&last_ms, retry_now_ms());
+  pthread_mutex_unlock(&g_retry_mu);
+  if (!provider) {
+    orig(self, cmd, guarded);
+    return;
+  }
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    long status = 0;
+    NSDictionary *answer = oneios_signin_provider_request(@"GET", @"/reprovision", nil, &status);
+    oneios_signin_note([NSString stringWithFormat:@"akd erase: provider provisioned again, %ld", status]);
+    const BOOL ok = answer && status == 200;
+    guarded(ok, ok ? nil : retry_later());
+  });
 }
 
 IMP g_orig_nat_sync = nullptr;
@@ -545,10 +563,12 @@ BOOL oneios_appleid_activate_signin_compat(NSError **error) {
         @"-[AKNativeAnisetteService _isProcessExemptedFromVMBAA]", &firstError);
 
     const char *process = getprogname();
+    if (process && (!strcmp(process, "akd") || !strcmp(process, "adid"))) {
+      reg(nat, "eraseAnisetteWithCompletion:", "v", kArgsErase, 3, reinterpret_cast<IMP>(hook_nat_erase),
+          &g_orig_nat_erase, &g_h_nat_erase, @"-[AKNativeAnisetteService eraseAnisetteWithCompletion:]", &firstError);
+    }
     if (oneios_signin_retry_limit_enabled(getenv("ONEIOS_APPLEID_SIGNIN_RETRY_LIMIT"))) {
       if (process && (!strcmp(process, "akd") || !strcmp(process, "adid"))) {
-        reg(nat, "eraseAnisetteWithCompletion:", "v", kArgsErase, 3, reinterpret_cast<IMP>(hook_nat_erase),
-            &g_orig_nat_erase, &g_h_nat_erase, @"-[AKNativeAnisetteService eraseAnisetteWithCompletion:]", &firstError);
         reg(nat, "syncAnisetteWithSIMData:completion:", "v", kArgsSync, 4, reinterpret_cast<IMP>(hook_nat_sync),
             &g_orig_nat_sync, &g_h_nat_sync, @"-[AKNativeAnisetteService syncAnisetteWithSIMData:completion:]",
             &firstError);

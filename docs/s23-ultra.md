@@ -185,6 +185,9 @@ Open: why Apple rejects these requests (433 and the SRP failure). `akd`'s erase 
 the store's does; sending it there is the next fix to try. Whether a new provisioning would then be accepted is not
 known.
 
+A fix to try is in the shim: `akd`'s erase now asks `oneios-anisetted` to provision again
+([sapd.md](sapd.md)). Built and host-tested; not yet run on the phone.
+
 ## Camera stills (issue #7), analysis of the 21:25 run
 
 From `xnuhost.log` and iOS's log of the run above. Upstream `main` up to `802e49da` (0.1.123) changes no camera code.

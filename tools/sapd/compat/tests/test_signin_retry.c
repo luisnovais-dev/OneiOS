@@ -88,6 +88,10 @@ static void test_renewal_capacity(void)
 
 int main(void)
 {
+    uint64_t erased = 0;
+    assert(oneios_provider_erase_due(&erased, 5));
+    assert(!oneios_provider_erase_due(&erased, 5 + ONEIOS_PROVIDER_ERASE_INTERVAL_MS - 1));
+    assert(oneios_provider_erase_due(&erased, 5 + ONEIOS_PROVIDER_ERASE_INTERVAL_MS));
     test_retry_limit_gate();
     test_reset_backoff();
     test_renewal_limits();

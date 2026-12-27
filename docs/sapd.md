@@ -90,6 +90,11 @@ Galaxy S24 Ultra (SM-S928B, iOS 27.3 `24C69`, 2026-12-26) Apple's front door dro
 301, 204, 429 and 503 answers, and took the same account at iOS's own address, `/auth/v1/native`, from a request that
 names Apple Configurator. The Apple ID shim's list below has the details.
 
+When Apple answers 433, `akd` erases its Anisette through CoreADI, which fails here with -45062. The shim sends
+that erase (`-[AKNativeAnisetteService eraseAnisetteWithCompletion:]`, in `akd` and `adid`) to
+`oneios-anisetted`'s `/reprovision` instead, at most once in ten minutes; further erases run iOS's own method.
+Host-tested only. To undo it, put back the previous `liboneios-appleid.dylib`.
+
 ### Account lookups after a Store request
 
 Host tests reproduced two transport problems in 0.1.121. A Store lookup returning HTTP 503

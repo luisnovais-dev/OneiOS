@@ -23,6 +23,17 @@ static inline bool oneios_signin_retry_limit_enabled(const char *env)
     return env != NULL && strcmp(env, "1") == 0;
 }
 
+/* akd's Anisette erase goes to oneios-anisetted, which provisions a new machine with Apple. At most once per
+ * interval, so a server that keeps refusing cannot make it provision in a loop. *last_ms is 0 before the first. */
+#define ONEIOS_PROVIDER_ERASE_INTERVAL_MS 600000u
+static inline bool oneios_provider_erase_due(uint64_t *last_ms, uint64_t now_ms)
+{
+    if (*last_ms != 0 && now_ms - *last_ms < ONEIOS_PROVIDER_ERASE_INTERVAL_MS)
+        return false;
+    *last_ms = now_ms;
+    return true;
+}
+
 typedef struct {
     uint64_t last_ms;
     unsigned count;
