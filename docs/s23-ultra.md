@@ -198,3 +198,12 @@ From `xnuhost.log` and iOS's log of the run above. Upstream `main` up to `802e49
 | Kernel toolchain | Xcode clang | `libdispatch-dev libblocksruntime-dev` |
 
 Full list: [building.md](building.md), section 0. The Linux column is from that page and has not been tried here.
+
+## Runtime 0.1.123: calls and AirDrop (2026-12-27)
+
+- Calls: the maintainer placed calls on both SIMs (`native-cellular=1`; the session log shows the modem session
+  online). Incoming calls, SMS and mobile data were not reported.
+- AirDrop: neither the phone nor a MacBook Air M1 lists the other. The AWDL radio works (the two see each other as
+  peers), the phone receives the Mac's Bluetooth advertisement and starts its AirDrop server, and the share sheet
+  logs `no AirDrop nodes discovered`. This replaces the earlier guess that AWDL was missing. Cause not proven
+  ([#9](https://github.com/luisnovais-dev/OneiOS/issues/9)).
