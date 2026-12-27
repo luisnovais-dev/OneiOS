@@ -143,8 +143,8 @@ Only `runtime/bin/ikernel` was replaced; each build is `cb8039f2` with one chang
 
 ## App Store sign-in: log analysis (2026-12-26, fork issue #10)
 
-From the log of the 21:25 test run. That session ran the 0.1.122 sign-in kit and Apple ID shim; only `ikernel` was
-replaced.
+From the log of the 21:25 test run. That session injected the 0.1.122 Apple ID shim (from the runtime) and ran the
+`sapd` services of the kit installed on 2026-12-26 at 12:58, before 0.1.122 was published; only `ikernel` was replaced.
 
 Seen in the logs:
 
@@ -165,8 +165,27 @@ to `oneios-anisetted` and moves the store sign-in to another client. Upstream sa
 27.3. It does not send `akd`'s own `eraseAnisetteWithCompletion:` to the provider, so -45062 can still appear if Apple
 answers 433 again.
 
-Next: test runtime and kit 0.1.123 (not published when this was written) on this phone. Proof lines: no "unexpected
+Next: test runtime and kit 0.1.123 on this phone. On 2026-12-27 the runtime 0.1.123 was staged and the kit was
+still the old one. Proof lines: no "unexpected
 ABI" for the `AKAnisetteProvisioningService` hook, no `status code: 433`, no `-45062`, and a signed-in account.
+
+## Camera stills (issue #7), analysis of the 21:25 run
+
+From `xnuhost.log` and iOS's log of the run above. Upstream `main` up to `802e49da` (0.1.123) changes no camera code.
+
+- **Telephoto and ultra-wide stills, cause found.** The only two stills of that session logged `RAW16 guest render
+  failed`, and no photo came out. The 5x lens of this phone is a 10x one (230 mm against 22 mm equivalent), so the
+  host answers the 5x request with ratio `5/10.3`, sent to the HAL as 0.5. The RAW header carried that ratio as the
+  crop, and both guest renderers (`system_raw.inc`, `raw.inc`) refuse a crop below 1. The ultra-wide gets 0.79 the
+  same way. `runtime/bridges/camera/backend_hal/raw.rs` now clamps the header's crop to 1 or more. The helper
+  cross-compiles; its unit tests link but have not run, and it has not run on the phone.
+- **Still open: the 10x lens stands in for 5x.** Choosing 5x shows the 10x view. The provider's zoom table assumes
+  13, 24, 70 and 120 mm lenses.
+- **Still open: `Output can't be nil`.** Four `cameracaptured` aborts, the first while Camera changed from Spatial
+  Photo to Panorama. Frame 11 of each stack is the return from the original still-sink initializer called by
+  `oneios_init_still_sink` (`still_ports.inc`; symbol and disassembly of the installed `ISP.mediacapture`), so
+  CMCapture throws while it builds the still pipeline. Which source port has no output there is not known.
+- **Still open: RAW ends the Camera app** (`rawFileType`, boot 1). Not repeated in this run and not analysed.
 
 ## Development hosts
 
