@@ -742,6 +742,16 @@ when the modem has provided no attach APN. It accepts up to 100 ASCII bytes in d
 labels of 1–63 letters or digits with internal hyphens. Invalid labels fail configuration
 before a session starts. These profile and parser checks were tested on the host only.
 
+**S23 Ultra in this fork (not booted)**
+
+This fork also turns the fallback on for exactly `SM-S918B` / `dm3q` / `SM8550`
+(profile `galaxy-s23-ultra`), with the same conditions: iKernel Takeover and
+`native-cellular=1`. The host call follows the data line picked in iOS, through
+the preference reader the S26 Ultra uses, because the phone holds two SIMs and
+the host never guesses between them. `boot-args` with `oneios-pdn=0` turns it
+off and keeps calls and SMS. Host tests only so far; see
+[issue #1](https://github.com/luisnovais-dev/OneiOS/issues/1).
+
 **Subscription and ownership**
 
 - The backend worker owns one PDN per session generation. Both guest QMUX

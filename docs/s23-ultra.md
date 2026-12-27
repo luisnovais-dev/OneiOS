@@ -207,3 +207,12 @@ Full list: [building.md](building.md), section 0. The Linux column is from that 
   peers), the phone receives the Mac's Bluetooth advertisement and starts its AirDrop server, and the share sheet
   logs `no AirDrop nodes discovered`. This replaces the earlier guess that AWDL was missing. Cause not proven
   ([#9](https://github.com/luisnovais-dev/OneiOS/issues/9)).
+
+## Mobile data fallback (built, not booted)
+
+2026-12-27: `xnuhost` now extends the host data call of upstream PR #334 to this phone
+([cellular.md](cellular.md#native-packet-data-on-s25-ultra-and-s26-ultra)). 24 tests (`host_pdn`, `baseband`) passed,
+cross-compiled and run on the phone outside a session. No iOS session has run with it. Read on the phone beforehand:
+`rmnet_data7` exists and is down, and both SIMs are loaded. A boot should show `pdn: PDN up on rmnet_data7` in
+`xnuhost.log` and load a page in Safari with Wi-Fi off; the return should log `pdn: host bearer released`.
+
