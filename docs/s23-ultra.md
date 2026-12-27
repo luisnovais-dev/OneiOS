@@ -188,6 +188,10 @@ known.
 A fix to try is in the shim: `akd`'s erase now asks `oneios-anisetted` to provision again
 ([sapd.md](sapd.md)). Built and host-tested; not yet run on the phone.
 
+A runtime file replaced by hand is refused by the switch ("changed since it was staged"). To try a changed file,
+copy the phone's whole `runtime/`, put the file and its `runtime.json` entry in the copy and run
+`oneios-tool phone stage runtime-asis DIR` with iOS stopped.
+
 ## Camera stills (issue #7), analysis of the 21:25 run
 
 From `xnuhost.log` and iOS's log of the run above. Upstream `main` up to `802e49da` (0.1.123) changes no camera code.
