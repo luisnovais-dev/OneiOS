@@ -177,11 +177,13 @@ as `sapd-kit.anterior`). The owner tried to sign in to the App Store and it fail
 - The kit was ready and the filtered iOS log has no "unexpected ABI" line.
 - The auth mode request still got HTTP 433 twice, and both times `akd` ran `EraseAnisette`, got -45062 and reported
   `AKAuthenticationError -7029`.
-- The basic login sheet then completed and at 10:48:21 UTC `akd` started the SRP request with the provider's machine.
-  No answer to it was logged by 10:52:31. Why is not known, and what the screen showed was not recorded.
+- The password sheet then completed, and at 10:48:21 UTC `akd` sent the SRP request with the provider's machine. At
+  10:48:22 it failed (`com.apple.AppleIDAuthSupport` 2; the status is private), `akd` tried to erase Anisette, got
+  -45062 again and showed that error. The owner saw "Verification failed".
 
-Open: why the auth mode request gets 433, why the SRP request logged no answer, and whether `akd`'s erase should go
-to `oneios-anisetted` as the store's does.
+Open: why Apple rejects these requests (433 and the SRP failure). `akd`'s erase does not go to `oneios-anisetted` as
+the store's does; sending it there is the next fix to try. Whether a new provisioning would then be accepted is not
+known.
 
 ## Camera stills (issue #7), analysis of the 21:25 run
 
