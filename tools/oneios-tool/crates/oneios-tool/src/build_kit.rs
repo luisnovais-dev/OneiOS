@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use clap::Parser;
-use oneios_common::job;
+use oneios_common::{job, progress};
 use oneios_sapd::kit::{self, Member};
 
 use crate::build_all::child_progress;
@@ -52,8 +52,10 @@ lib/liboneios-fairplay.dylib
 lib/liboneios-appleid.dylib, lib/liboneios-activation.dylib, lib/liboneios-location.dylib
                          OneiOS's tools/sapd/compat (BSD-2-Clause-Patent, ported from
                          brunostjohn/ios-on-switch-lmao 9f681c3358; AuthKit Anisette relay and FairPlay guards
-                         MIT from UniXNU/AppleAuthStore@ceacc01; iOS-27 sign-in/sign-out hooks in
-                         OneiOSSignInCompat.mm GPL-3.0-or-later from tiann/iauth@88c16e9).
+                         MIT from UniXNU/AppleAuthStore@ceacc01, OneiOSGsaIdentity.mm and
+                         OneiOSICloudSignIn.mm MIT from UniXNU/AppleAuthStore@6721554; iOS-27 sign-in/sign-out hooks in
+                         OneiOSSignInCompat.mm and OneiOSStoreMachine.mm GPL-3.0-or-later from
+                         tiann/iauth@88c16e9).
 oneios-init, oneios-oslog
                          OneiOS's userland/helpers (MIT).
 NOTICE                   this file.
@@ -143,7 +145,8 @@ fn run_builder(root: &Path, jobs: usize, what: &str, args: &[String]) -> Result<
     command
         .env("JOBS", jobs.to_string())
         .env("CARGO_BUILD_JOBS", jobs.to_string())
-        .env("RAYON_NUM_THREADS", jobs.to_string());
+        .env("RAYON_NUM_THREADS", jobs.to_string())
+        .env("AKCODE_PROGRESS", "0");
     let status = command.status().map_err(|error| format!("{what}: could not start: {error}"))?;
     if status.success() {
         Ok(())
@@ -321,8 +324,21 @@ fn execute(root: &Path, options: Options) -> Result<()> {
         remove(&work.join("helpers"))?;
     }
 
+    let kit_stage = progress::stage_pipeline(
+        format!("Build SAPD kit {version}"),
+        &[
+            "Build SAPD",
+            "Build helpers",
+            "Stage kit files",
+            "Verify Mach-O & policy",
+            "Pack zstd archive",
+            "Verify archive",
+        ],
+    );
+
     // The phone signer and the inject and compatibility dylibs: no host binary and, above all, no Apple file
     // (the assets component is not selected, so nothing of Apple's is fetched or staged).
+    kit_stage.enter_stage(0);
     job::step("kit sapd");
     let sapd = match &options.sapd {
         Some(directory) => directory.clone(),
@@ -345,6 +361,7 @@ fn execute(root: &Path, options: Options) -> Result<()> {
         }
     };
     // The signed arm64e service manager, and the os_log helper beside it when it was built.
+    kit_stage.enter_stage(1);
     job::step("kit helpers");
     let helpers = match &options.helpers {
         Some(directory) => directory.clone(),
@@ -355,6 +372,7 @@ fn execute(root: &Path, options: Options) -> Result<()> {
         }
     };
 
+    kit_stage.enter_stage(2);
     job::step("kit stage");
     let stage = work.join("stage");
     io(fs::create_dir_all(stage.join("lib")), &stage)?;
@@ -382,6 +400,7 @@ fn execute(root: &Path, options: Options) -> Result<()> {
     }
     progress.finish();
 
+    kit_stage.enter_stage(3);
     job::step("kit check");
     let names = check_members(&stage)?;
     let lines = check_macho(&stage, &names)?;
@@ -390,6 +409,7 @@ fn execute(root: &Path, options: Options) -> Result<()> {
     let members_file = work.join("members");
     io(fs::write(&members_file, names.iter().map(|name| format!("{name}\n")).collect::<String>()), &members_file)?;
 
+    kit_stage.enter_stage(4);
     job::step("kit pack");
     let tar = work.join("kit.tar");
     let epoch = git_epoch(root)?;
@@ -416,9 +436,11 @@ fn execute(root: &Path, options: Options) -> Result<()> {
         return Err(format!("{} does not hold the archive's SHA-256", sum.display()));
     }
 
+    kit_stage.enter_stage(5);
     job::step("kit verify");
     verify_archive(&archive, &stage, &names, &work.join("verify"))?;
     println!("kit: {asset}, {} files, SHA-256 {digest}", names.len());
+    kit_stage.finish();
     Ok(())
 }
 

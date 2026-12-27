@@ -58,6 +58,17 @@ resources, zero Gunyah virtualization) over unmodified `/vendor` Treble HALs, re
 - `oneios-tool phone gsi standalone <start|stop|status> [--engine ikernel|xnu]` — live ADB standalone Treble Boot.
 `build --progress json` emits `@@BUILD_PROGRESS ` records on stderr for the desktop GUI and other clients.
 Builds emit phase changes, completed units, measured units per second, and a phase ETA when available.
+Long-running build, release, fetch, GSI, image, fwprep, and phone commands also report live progress, stages,
+and ETA through `akcode-progress` (`oneios-common/src/progress.rs`):
+- In AK Code (`T3CODE_PROGRESS_URL` / `AKCODE_PROGRESS_URL` / `T3CODE_THREAD_ID`) and interactive OSC 9;4
+  terminals, updates stream via loopback HTTP and/or OSC 9;4 with RAII cleanup on drop or failure.
+- When `stderr` is non-interactive or `T3CODE_THREAD_ID` is set, throttled plain-text single-line milestones
+  go to `stderr` only on stage transitions, every >=10% step or >=15s elapsed, and on done/error
+  (`[oneios progress] 42% | Stage 2/4: ... | ... | ETA ...`), keeping `stdout` clean and forwarding child
+  subprocess output (`curl`, `git`, `ninja`, `cmake`, `cargo`, `adb`, `fastboot`).
+- Passing `--quiet` / `-q`, `--json`, `--progress off`, `--progress json`, or setting `AKCODE_PROGRESS=0`
+  disables AK Code and agent progress emission so machine-readable output and `serve`/`mcp` protocols stay
+  untouched.
 The guest builder uses `UniXNU/NativeMetal` (`NativeAdrenoMetalV2`) by default for `xnuhost` (zero `metal2vulkan`/Turnip
 linkage). `--metal-rt` (or `--metal-runtime rt`) selects the `metal2vulkan-rt` + Turnip fallback, and `--no-metal-rt`
 explicitly selects the legacy `624bab3` backend. Run `oneios-tool build guest nativemetal test` for the
@@ -5180,7 +5191,10 @@ oneios-tool sapd kit-fetch --out DIR [--release TAG]
                                             #  NOTICE; the zstd stream is read with ruzstd, so the phone needs no zstd
                                             #  program), then fetches Apple's four pinned SAP files from Apple's OS X 10.9
                                             #  update package into DIR/sapd-home/Library/Caches/ipatool/sap/apple-assets-v2/
-                                            #  and checks each one's size and SHA-256. DIR must be absent or empty and
+                                            #  and checks each one's size and SHA-256, and the two NAC engines into
+                                            #  DIR/sapd-home/fp-engines/ (AOSKit_x86_64, and AppleAccount_26A434 as
+                                            #  sapd nac-fetch does; without the second it warns and goes on).
+                                            #  DIR must be absent or empty and
                                             #  nothing outside it is written. One `@@KIT file: PATH SHA256 BYTES` line per
                                             #  file, then `@@KIT placed: N files`; `@@KIT none: WHY` (exit 0, nothing
                                             #  written) when no kit release is published; `@@KIT error: WHY` (exit 1); exit 3

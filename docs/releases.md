@@ -1,11 +1,11 @@
 # Releases
 
-## Unreleased Android app
+## v0.1.122
 
-- [OneMacOS stays visible beside OneiOS](https://github.com/akshaynexus/OneOS/commit/2a08d6cdf099ff74c489bc63975ef8afda8154a9)
-  wherever iOS is offered. The Galaxy S24 Ultra can open macOS setup. Other phones show the device requirement.
-- [Classic and New look have platform tabs](https://github.com/akshaynexus/OneOS/commit/1b09f2bbd7d532b468c92238ee465836c39984bf)
-  for choosing either card without swiping. Android ROMs remain off by default.
+[OneiOS 0.1.122](https://github.com/akshaynexus/OneiOS/releases/tag/v0.1.122) · [Android app 0.5.261](https://github.com/akshaynexus/OneiOS/releases/download/v0.1.122/OneiOS-0.5.261-debug.apk) · [SAPD kit](https://github.com/akshaynexus/OneiOS/releases/tag/sapd-kit-0.1.122)
+
+See the [main changelog](changelogs/v0.1.122.md) for the OneMacOS platform tabs and separate setup page, Apple ID, audio, Wi-Fi, camera, location, macOS and native iKernel updates through `1a7bdada`.
+The [SAPD kit changelog](changelogs/sapd-kit-0.1.122.md) covers native App Store sign-in fixes.
 
 ## v0.1.121
 
@@ -1270,7 +1270,7 @@ MIT with `fpdec` MPL-2.0 (from `UniXNU/AppleAuthStore@ceacc01`) and links `apple
 3.6.2 (Apache-2.0 OR GPL-2.0-or-later); the hakios inject sources are MIT for hakios's own work and APSL-2.0
 where they extend XNU; the compatibility shims under `tools/sapd/compat` are BSD-2-Clause-Patent with MIT AuthKit
 Anisette / FairPlay guards from `UniXNU/AppleAuthStore@ceacc01` and GPL-3.0-or-later iOS 27 sign-in/sign-out hooks
-in `OneiOSSignInCompat.mm` from `tiann/iauth@88c16e9`. `xnuhost` also links the shared BSD-2-Clause-Patent AWDL core,
+in `OneiOSSignInCompat.mm` and store machine hooks in `OneiOSStoreMachine.mm` from `tiann/iauth@88c16e9`. `xnuhost` also links the shared BSD-2-Clause-Patent AWDL core,
 whose attribution and license are in the runtime archive's `NOTICE`. `oneios-init` and `oneios-oslog` are
 OneiOS's `userland/helpers` (MIT).
 
@@ -1394,8 +1394,8 @@ oneios-tool build package 0.1.7-dev                  # -> out/release/oneios-run
 
 ## CI and releases
 
-The hosted guest seed is [v0.1.121](https://github.com/akshaynexus/OneiOS/releases/tag/v0.1.121)
-from [fc3f26a2](https://github.com/akshaynexus/OneiOS/commit/fc3f26a20d88c3f7481663d21a1017a787a15bad).
+The hosted guest seed is [v0.1.122](https://github.com/akshaynexus/OneiOS/releases/tag/v0.1.122)
+from [cb8039f2](https://github.com/akshaynexus/OneiOS/commit/cb8039f2a91aa33dce05c5c2da880aa597be3f45).
 The public runtime digest matches the local archive and its manifest records a clean build.
 Host-side staging from that archive reproduced the published kit's Apple ID, activation and
 location libraries and Anisette daemon on 24A446, 24B156 and 24C69. This release was not phone-booted.

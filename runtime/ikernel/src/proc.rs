@@ -909,6 +909,8 @@ fn mescal_client(path: &[u8], enabled: bool) -> bool {
         | b"/Applications/Weather.app/Extensions/WeatherWidget.appex/WeatherWidget"
         | b"/Applications/Weather.app/Extensions/WeatherFace.appex/WeatherFace"
         | b"/Applications/Music.app/Music"
+        // iOS 27.3 (24C69) has accountsd at the framework's root; App Store sign-in is signed inside it.
+        | b"/System/Library/Frameworks/Accounts.framework/accountsd"
         | b"/System/Library/Frameworks/Accounts.framework/Support/accountsd"
         | b"/System/Library/PrivateFrameworks/AppStoreDaemon.framework/Support/appstored"
         | b"/System/Library/PrivateFrameworks/AppleMediaServices.framework/amsaccountsd"
@@ -3751,30 +3753,26 @@ pub fn container_expected() -> bool {
 }
 
 /// Only a matching pending offer may become a new container. Return true
-/// for a consumed foreign offer that needs a separate, releasable handle.
+/// for a consumed foreign container token that needs a separate, releasable handle.
 pub fn consume_container(path_in: &CStr) -> bool {
     let t = table_ptr();
     // SAFETY: lock guards procs.
     unsafe {
         let _h = shm::Hold::new(&(*t).lock);
         let p = self_ptr();
-        if (*p).pending_container[0] == 0 || cbuf(&(*p).pending_container) != path_in {
-            return false;
-        }
-        (*p).pending_container[0] = 0;
-        if (*p).container[0] == 0 {
-            if (*p).sandbox_bypass.load(Ordering::Acquire)
-                || !crate::bsd::sandbox::data_container_path(path_in.to_bytes())
+        if (*p).pending_container[0] != 0 && cbuf(&(*p).pending_container) == path_in {
+            if (*p).container[0] == 0
+                && !(*p).sandbox_bypass.load(Ordering::Acquire)
+                && crate::bsd::sandbox::data_container_path(path_in.to_bytes())
             {
-                return false;
+                copy_cstr(&mut (*p).container, path_in.to_bytes());
             }
-            copy_cstr(&mut (*p).container, path_in.to_bytes());
+            if (*p).container[0] != 0 && same_container(cbuf(&(*p).container), path_in) {
+                (*p).container_from_env = false;
+            }
+            (*p).pending_container[0] = 0;
         }
-        if same_container(cbuf(&(*p).container), path_in) {
-            (*p).container_from_env = false;
-            return false;
-        }
-        true
+        (*p).container[0] != 0 && !same_container(cbuf(&(*p).container), path_in)
     }
 }
 
@@ -5549,6 +5547,7 @@ pub(crate) mod tests {
         // Store + Apple ID daemons get colon-joined Mescal + AppleID shims, and the opt-in store-download env.
         for path in [
             b"/Applications/AppStore.app/AppStore".as_slice(),
+            b"/System/Library/Frameworks/Accounts.framework/accountsd",
             b"/System/Library/Frameworks/Accounts.framework/Support/accountsd",
             b"/System/Library/PrivateFrameworks/AppStoreDaemon.framework/Support/appstored",
             b"/System/Library/PrivateFrameworks/iTunesStore.framework/Support/itunesstored",
@@ -6512,6 +6511,11 @@ pub(crate) mod tests {
         consume_container(c"/Users/test/Library/Containers/Other/Data");
         assert!(!container_of_pid(1, &mut cbuf_out));
         consume_container(c"/Users/test/Library/Containers/App/Data");
+        assert!(container_of_pid(1, &mut cbuf_out));
+        assert_eq!(cbuf(&cbuf_out), c"/Users/test/Library/Containers/App/Data");
+        // Foreign container tokens without a matching pending_container still grant an extension handle.
+        assert!(consume_container(c"/Users/test/Library/Containers/Other/Data"));
+        assert!(!consume_container(c"/Users/test/Library/Containers/App/Data"));
         assert!(container_of_pid(1, &mut cbuf_out));
         assert_eq!(cbuf(&cbuf_out), c"/Users/test/Library/Containers/App/Data");
         set_container(1, c"");
