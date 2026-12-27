@@ -468,8 +468,25 @@ fn baseband_disabled_reason(config: &Config, env_requested: bool) -> Option<&'st
 fn native_pdn_allowed(profile: &str, facts: &onebridges::hw::HostFacts, enabled: bool, simulated: bool) -> bool {
     enabled
         && !simulated
-        && matches!(profile, "galaxy-s25-ultra" | "galaxy-s26-ultra")
-        && crate::session::native_cellular_host(profile, facts)
+        && match profile {
+            "galaxy-s25-ultra" | "galaxy-s26-ultra" => crate::session::native_cellular_host(profile, facts),
+            "galaxy-s23-ultra" => s23_ultra_pdn_host(facts),
+            _ => false,
+        }
+}
+
+/// Only the SM-S918B this fork tests (issue #1). Kept out of `native_cellular_host`, which also opts the hosted
+/// XNU engine in to the native modem.
+fn s23_ultra_pdn_host(facts: &onebridges::hw::HostFacts) -> bool {
+    facts.model.eq_ignore_ascii_case("SM-S918B")
+        && facts.device == "dm3q"
+        && facts.soc_model.eq_ignore_ascii_case("SM8550")
+}
+
+/// Profiles whose host data call follows the data line picked in iOS. Without it a phone with two ready SIMs never
+/// gets a call, because the host does not guess between them.
+fn follows_ios_data_line(profile: &str) -> bool {
+    matches!(profile, "galaxy-s23-ultra" | "galaxy-s26-ultra")
 }
 
 fn sensor_hub_options(config: &Config) -> Option<onebridges::sensors::Options> {
@@ -793,6 +810,7 @@ pub fn main(config: &Config) -> i32 {
         && !baseband_sim
         && config.wifi != crate::config::Wifi::Cell
         && !std::env::var("ONEIOS_S25_PDN").is_ok_and(|v| v == "0")
+        && !crate::config::boot_arg_is_zero(&config.boot_args, "oneios-pdn")
         && config.host.as_ref().is_some_and(|host| {
             host_read("", "")
                 .is_ok_and(|physical| native_pdn_allowed(host.0.name, &physical, baseband_enabled, baseband_sim))
@@ -840,7 +858,7 @@ pub fn main(config: &Config) -> i32 {
         baseband_sim,
         s25_pdn,
         s26_slot_preferences_root: (s25_pdn
-            && config.host.as_ref().is_some_and(|host| host.0.name == "galaxy-s26-ultra"))
+            && config.host.as_ref().is_some_and(|host| follows_ios_data_line(host.0.name)))
         .then(|| s.root.clone()),
         native_cellular_apn: config.native_cellular_apn.clone(),
         codec_socket: s.codec_socket(),
@@ -1515,6 +1533,34 @@ mod tests {
         facts.device = "m3q".into();
         facts.soc_model = "SM8650".into();
         assert!(!native_pdn_allowed("galaxy-s26-ultra", &facts, true, false));
+    }
+
+    #[test]
+    fn host_pdn_on_s23_ultra_needs_the_exact_phone() {
+        let facts = onebridges::hw::HostFacts {
+            model: "SM-S918B".into(),
+            device: "dm3q".into(),
+            soc_model: "SM8550".into(),
+            ..Default::default()
+        };
+        assert!(native_pdn_allowed("galaxy-s23-ultra", &facts, true, false));
+        assert!(!native_pdn_allowed("galaxy-s23-ultra", &facts, false, false));
+        assert!(!native_pdn_allowed("galaxy-s23-ultra", &facts, true, true));
+        assert!(!native_pdn_allowed("galaxy-s25-ultra", &facts, true, false));
+        for (model, device, soc) in
+            [("SM-S918U1", "dm3q", "SM8550"), ("SM-S918B", "dm2q", "SM8550"), ("SM-S918B", "dm3q", "SM8650")]
+        {
+            let other = onebridges::hw::HostFacts {
+                model: model.into(),
+                device: device.into(),
+                soc_model: soc.into(),
+                ..Default::default()
+            };
+            assert!(!native_pdn_allowed("galaxy-s23-ultra", &other, true, false), "{model} {device} {soc}");
+        }
+        assert!(follows_ios_data_line("galaxy-s23-ultra"));
+        assert!(follows_ios_data_line("galaxy-s26-ultra"));
+        assert!(!follows_ios_data_line("galaxy-s25-ultra"));
     }
 
     #[test]
