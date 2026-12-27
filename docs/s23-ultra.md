@@ -141,6 +141,33 @@ Only `runtime/bin/ikernel` was replaced; each build is `cb8039f2` with one chang
 - Heat: very hot while switching camera modes. Over the session the case reached 52.6 C and the battery 46.8 C.
 - No error 76 and no system app launch failure.
 
+## App Store sign-in: log analysis (2026-12-26, fork issue #10)
+
+From the log of the 21:25 test run. That session ran the 0.1.122 sign-in kit and Apple ID shim; only `ikernel` was
+replaced.
+
+Seen in the logs:
+
+- The staged kit was ready and the shim was injected into `akd`, `accountsd` and the store processes.
+- The shim refused three hooks with "unexpected ABI", among them
+  `-[AKAnisetteProvisioningService refreshBAADeviceTokenWithCompletion:]` (encoded `Vv24@0:8@?16`).
+- Store processes failed to make Anisette headers with -45061.
+- Twice, `akd` asked for the auth mode, the answer was HTTP 433, `akd` ran `EraseAnisette`, CoreADI returned -45062 and
+  the sign-in ended with `AKAnisetteError -8004`. These are the only two 433 answers and the only two erases.
+
+Inferred, not proven: 433 asks the device to provision again, and it cannot, because the erase runs in the local
+CoreADI, which cannot finish a provisioning here ([userland.md](userland.md) 4e). Why Apple answered 433 is not
+established.
+
+Upstream [`67e7fafa`](https://github.com/akshaynexus/OneiOS/commit/67e7fafa) (#626) is not in the `v0.1.122` tag. It
+accepts the oneway hooks, describes the provisioned machine in sign-in requests, sends the store's provisioning steps
+to `oneios-anisetted` and moves the store sign-in to another client. Upstream saw sign-in work on an S24 Ultra, iOS
+27.3. It does not send `akd`'s own `eraseAnisetteWithCompletion:` to the provider, so -45062 can still appear if Apple
+answers 433 again.
+
+Next: test runtime and kit 0.1.123 (not published when this was written) on this phone. Proof lines: no "unexpected
+ABI" for the `AKAnisetteProvisioningService` hook, no `status code: 433`, no `-45062`, and a signed-in account.
+
 ## Development hosts
 
 | Need | macOS (Apple Silicon) | Linux Mint |
