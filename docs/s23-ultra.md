@@ -107,6 +107,20 @@ From the start of the session: Apple logo 1:10, lock screen 1:30, Home Screen 1:
 - Suspects, new in 0.1.122 and not tested: `8f21ee38` (Sandbox call `0x43`), `38ebb243` (container adoption),
   `cdc8471a` (read policy on existence queries).
 
+## Test boots of the launch abort (2026-12-26, runtime 0.1.122, iOS 27.3 24C69)
+
+Only `runtime/bin/ikernel` was replaced; each build is `cb8039f2` with one change.
+
+- Without the Sandbox call `0x43` block (`8f21ee38`): no error 76 abort, but Safari (twice) and News still ended, with
+  `createDirectoryAtURL... URL is nil`. iOS's log showed `containermanager` answering `INVALID_PERSONA` to them.
+- With the block kept and received Mach messages no longer carrying a voucher (`13cbd61a`, one line in
+  `runtime/ikernel/src/ipc.rs`): Safari, Maps and News open. At 21:11, about three minutes into the session, the
+  runtime log had no abort and no guest process death, and iOS's log had no `INVALID_PERSONA` line. Maps still shows
+  swapped colors, as at boot 1.
+- Inferred from the code, not proven: `containermanager` asks the voucher for `BANK_PERSONA_TOKEN`, which `ikernel`
+  does not answer. The fix to try is answering it and keeping the delivery.
+- This is a test binary, not a release. Runtime 0.1.122 as published still has the fault on this phone.
+
 ## Development hosts
 
 | Need | macOS (Apple Silicon) | Linux Mint |
